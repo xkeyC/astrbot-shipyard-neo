@@ -22,6 +22,14 @@ PROXY_ENV_KEYS = (
 
 # 单例内核管理器
 _kernel_manager: Optional[AsyncKernelManager] = None
+# One client for every execution, its channels started once per kernel.
+_client = None
+_client_kernel_id: Optional[str] = None
+# One kernel operation at a time (execute, restart, shutdown). The kernel runs
+# executions one by one anyway, but every client sees the whole IOPub stream:
+# concurrent requests read each other's output and idle status, and returned
+# another call's output or none. The shared client has one reader at a time.
+_kernel_lock = asyncio.Lock()
 
 
 class ExecuteCodeRequest(BaseModel):
@@ -150,7 +158,7 @@ async def _init_kernel_matplotlib(km: AsyncKernelManager):
     执行静态初始化代码来配置中文字体等。
     工作目录已在 start_kernel(cwd=...) 时设置。
     """
-    kc = km.client()
+    kc = await _ready_client(km)
     try:
         # 组装环境变量注入代码
         env_vars = _load_runtime_env()
@@ -165,7 +173,7 @@ async def _init_kernel_matplotlib(km: AsyncKernelManager):
         full_init_code = env_setup_code + _KERNEL_INIT_CODE
 
         # 执行初始化代码
-        kc.execute(full_init_code, silent=True, store_history=False)
+        msg_id = kc.execute(full_init_code, silent=True, store_history=False)
 
         # 等待执行完成
         timeout = 10
@@ -173,7 +181,8 @@ async def _init_kernel_matplotlib(km: AsyncKernelManager):
             try:
                 msg = await asyncio.wait_for(kc.get_iopub_msg(), timeout=timeout)
                 if (
-                    msg["msg_type"] == "status"
+                    _is_reply_to(msg, msg_id)
+                    and msg["msg_type"] == "status"
                     and msg["content"].get("execution_state") == "idle"
                 ):
                     break
@@ -184,17 +193,46 @@ async def _init_kernel_matplotlib(km: AsyncKernelManager):
         print(f"Warning: Failed to initialize matplotlib: {e}")
 
 
+async def _ready_client(km: AsyncKernelManager):
+    """The shared client of the running kernel, its IOPub subscription live.
+
+    A client made per request may join IOPub after a fast execution's output
+    has gone out (ZeroMQ drops messages to late subscribers) and see only the
+    idle status. The shared one is made, and waited for, once per kernel.
+    """
+    global _client, _client_kernel_id
+    if _client is not None and _client_kernel_id == km.kernel_id:
+        return _client
+    if _client is not None:
+        _client.stop_channels()
+        _client = None
+    kc = km.client()
+    kc.start_channels()
+    try:
+        await kc.wait_for_ready(timeout=30)
+    except Exception:
+        kc.stop_channels()
+        raise
+    _client, _client_kernel_id = kc, km.kernel_id
+    return kc
+
+
+def _is_reply_to(msg: Dict[str, Any], msg_id: str) -> bool:
+    """IOPub carries every execution's messages, concurrent ones included:
+    an execution reads only those sent in reply to its own request."""
+    return (msg.get("parent_header") or {}).get("msg_id") == msg_id
+
+
 async def execute_code_in_kernel(
     km: AsyncKernelManager, code: str, timeout: int = 30, silent: bool = False
 ) -> Dict[str, Any]:
-    """在内核中执行代码"""
+    """在内核中执行代码 (callers hold _kernel_lock)"""
     await ensure_kernel_running(km)
 
-    kc = km.client()
-
     try:
+        kc = await _ready_client(km)
         # 执行代码
-        kc.execute(code, silent=silent, store_history=not silent)
+        msg_id = kc.execute(code, silent=silent, store_history=not silent)
 
         outputs = {
             "text": "",
@@ -204,10 +242,17 @@ async def execute_code_in_kernel(
         execution_count = None
         error = None
 
-        # 等待执行完成
+        # 等待执行完成; other executions' messages do not extend the timeout.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         while True:
             try:
-                msg = await asyncio.wait_for(kc.get_iopub_msg(), timeout=timeout)
+                msg = await asyncio.wait_for(
+                    kc.get_iopub_msg(), timeout=max(0.0, deadline - loop.time())
+                )
+                if not _is_reply_to(msg, msg_id):
+                    # Another execution's output, or its idle status.
+                    continue
                 msg_type = msg["msg_type"]
                 content = msg["content"]
 
@@ -261,11 +306,11 @@ async def execute_code_in_kernel(
 async def execute_code(request: ExecuteCodeRequest):
     """执行 IPython 代码"""
     try:
-        km = await get_or_create_kernel()
-
-        result = await execute_code_in_kernel(
-            km, request.code, timeout=request.timeout, silent=request.silent
-        )
+        async with _kernel_lock:
+            km = await get_or_create_kernel()
+            result = await execute_code_in_kernel(
+                km, request.code, timeout=request.timeout, silent=request.silent
+            )
 
         return ExecuteCodeResponse(
             success=result["success"],
@@ -317,12 +362,13 @@ async def restart_kernel():
     try:
         global _kernel_manager
 
-        if _kernel_manager is not None:
-            await _kernel_manager.shutdown_kernel()
-            _kernel_manager = None
+        async with _kernel_lock:
+            if _kernel_manager is not None:
+                await _kernel_manager.shutdown_kernel()
+                _kernel_manager = None
 
-        # 创建新的内核
-        await get_or_create_kernel()
+            # 创建新的内核
+            await get_or_create_kernel()
 
         return {
             "success": True,
@@ -340,11 +386,12 @@ async def shutdown_kernel():
     try:
         global _kernel_manager
 
-        if _kernel_manager is None:
-            raise HTTPException(status_code=404, detail="Kernel not found")
+        async with _kernel_lock:
+            if _kernel_manager is None:
+                raise HTTPException(status_code=404, detail="Kernel not found")
 
-        await _kernel_manager.shutdown_kernel()
-        _kernel_manager = None
+            await _kernel_manager.shutdown_kernel()
+            _kernel_manager = None
 
         return {
             "success": True,
