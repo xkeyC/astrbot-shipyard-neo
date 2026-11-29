@@ -223,6 +223,31 @@ class Driver(ABC):
         """
         ...
 
+    # Disk usage (for the disk_usage GC task). Drivers that cannot measure
+    # return None and the sandbox is left unmeasured.
+
+    async def container_disk_usage(self, container_id: str) -> int | None:
+        """Bytes a container wrote outside its volumes (its writable layer).
+
+        Args:
+            container_id: Container ID
+
+        Returns:
+            Bytes, or None if unknown (container gone, not measurable)
+        """
+        return None
+
+    async def volume_disk_usage(self, name: str) -> int | None:
+        """Bytes stored in a cargo volume.
+
+        Args:
+            name: Volume reference as returned by create_volume
+
+        Returns:
+            Bytes, or None if unknown
+        """
+        return None
+
     # Runtime instance discovery (for GC)
 
     @abstractmethod

@@ -57,14 +57,8 @@ jobs:
               publish_ports: true
 
           profiles:
-            - id: python-default
-              image: ship:latest
-              runtime_type: ship
-              runtime_port: 8123
-              capabilities: [filesystem, shell, python]
-              idle_timeout: 43200
-
-            - id: python-data
+            # No GPU on the runner: same id as the default profile, no gpus.
+            - id: python-gpu
               image: ship:latest
               runtime_type: ship
               runtime_port: 8123

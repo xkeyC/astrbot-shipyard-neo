@@ -65,7 +65,7 @@ class SandboxManager:
         self,
         owner: str,
         *,
-        profile_id: str = "python-default",
+        profile_id: str = "python-gpu",
         cargo_id: str | None = None,
         ttl: int | None = None,
     ) -> Sandbox:

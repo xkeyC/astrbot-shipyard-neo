@@ -39,7 +39,7 @@ async def main():
         access_token="your-token",
     ) as client:
         # 创建沙箱
-        sandbox = await client.create_sandbox(profile="python-default", ttl=600)
+        sandbox = await client.create_sandbox(profile="python-gpu", ttl=600)
         
         # 执行 Python 代码
         result = await sandbox.python.exec("print('Hello, World!')")
@@ -98,21 +98,21 @@ async with BayClient(
 ```python
 # 基本创建
 sandbox = await client.create_sandbox(
-    profile="python-default",  # Profile ID（默认值: "python-default"）
+    profile="python-gpu",  # Profile ID（默认值: "python-gpu"）
     ttl=600,                   # 生存时间，单位秒（可选）
 )
 
 # 使用外部 cargo
 cargo = await client.cargos.create(size_limit_mb=512)
 sandbox = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     cargo_id=cargo.id,  # 附加外部 cargo
     ttl=600,
 )
 
 # 使用幂等性键（用于安全重试）
 sandbox = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     ttl=600,
     idempotency_key="unique-request-id-123",
 )
@@ -455,7 +455,7 @@ cargo = await client.cargos.create(size_limit_mb=1024)
 
 # 使用外部 cargo 创建沙箱
 sandbox = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     cargo_id=cargo.id,
     ttl=600,
 )
@@ -468,7 +468,7 @@ await sandbox.delete()
 
 # 使用同一 cargo 创建新沙箱
 sandbox2 = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     cargo_id=cargo.id,
     ttl=600,
 )
@@ -571,14 +571,14 @@ except BayError as e:
 ```python
 # 创建沙箱
 sandbox = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     ttl=600,
     idempotency_key="unique-request-123",
 )
 
 # 使用相同的键重试会返回相同的沙箱
 sandbox2 = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     ttl=600,
     idempotency_key="unique-request-123",
 )

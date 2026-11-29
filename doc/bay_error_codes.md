@@ -53,7 +53,7 @@
 {
   "error": {
     "code": "capability_not_supported",
-    "message": "Profile 'python-default' does not support capability: browser",
+    "message": "Profile 'python-gpu' does not support capability: browser",
     "details": {
       "capability": "browser",
       "available": ["filesystem", "python", "shell"]
@@ -149,7 +149,7 @@
 |--------|--------|----------|
 | 400 | `validation_error` | 请求体字段类型错误、缺少必填字段 |
 | 400 | `invalid_path` | 文件路径包含 `../` 或以 `/` 开头 |
-| 400 | `capability_not_supported` | 向 `python-default` Profile 发送 `browser/exec` 请求 |
+| 400 | `capability_not_supported` | 向 `python-gpu` Profile 发送 `browser/exec` 请求 |
 | 401 | `unauthorized` | 未携带 Bearer token 且未开启匿名模式 |
 | 403 | `forbidden` | 权限不足（当前版本较少触发） |
 | 404 | `not_found` | 沙箱/Cargo/执行记录不存在 |

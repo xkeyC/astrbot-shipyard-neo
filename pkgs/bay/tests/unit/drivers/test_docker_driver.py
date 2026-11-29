@@ -7,7 +7,7 @@ Includes edge cases: invalid port values, missing networks, etc.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -381,6 +381,7 @@ class TestDockerDriverGpuRequests:
         driver._publish_ports = False
         driver._host_port = None
         driver._image_pull_policy = "if_not_present"
+        driver._gpu_request = "nvidia"
         driver._log = MagicMock()
         return driver
 
@@ -421,6 +422,102 @@ class TestDockerDriverGpuRequests:
                 "Count": -1,
                 "Capabilities": [["gpu"]],
             }
+        ]
+
+    def test_cdi_mode_requests_the_cdi_device(self):
+        spec = ContainerSpec(
+            name="ship",
+            image="ship:latest",
+            runtime_type="ship",
+            resources=ResourceSpec(gpus="all"),
+        )
+
+        # What `docker run --device nvidia.com/gpu=all` sends.
+        assert _gpu_device_requests(spec, "cdi") == [
+            {"Driver": "cdi", "DeviceIDs": ["nvidia.com/gpu=all"]}
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("devices", "expected"),
+        [
+            ([{"Source": "cdi", "ID": "nvidia.com/gpu=all"}], "cdi"),
+            ([{"Source": "cdi", "ID": "amd.com/gpu=all"}], "nvidia"),
+            (None, "nvidia"),
+        ],
+    )
+    async def test_auto_gpu_request_follows_discovered_cdi_devices(self, devices, expected):
+        driver = self._driver()
+        driver._gpu_request = "auto"
+        client = MagicMock()
+        client.system.info = AsyncMock(return_value={"DiscoveredDevices": devices})
+        driver._get_client = AsyncMock(return_value=client)
+
+        assert await driver._resolve_gpu_request() == expected
+        assert await driver._resolve_gpu_request() == expected
+        # CDI is kept; without it Docker is asked again (the spec may appear).
+        assert client.system.info.await_count == (1 if expected == "cdi" else 2)
+
+    @pytest.mark.asyncio
+    async def test_auto_gpu_request_falls_back_when_info_fails(self):
+        driver = self._driver()
+        driver._gpu_request = "auto"
+        client = MagicMock()
+        client.system.info = AsyncMock(side_effect=RuntimeError("daemon"))
+        driver._get_client = AsyncMock(return_value=client)
+
+        assert await driver._resolve_gpu_request() == "nvidia"
+        # A failed probe is not cached: the next GPU container asks again.
+        client.system.info = AsyncMock(
+            return_value={"DiscoveredDevices": [{"Source": "cdi", "ID": "nvidia.com/gpu=all"}]}
+        )
+        assert await driver._resolve_gpu_request() == "cdi"
+
+    @pytest.mark.asyncio
+    async def test_named_volume_sizes_share_one_df_call(self):
+        driver = self._driver()
+        driver._volume_df_cache = None
+        client = MagicMock()
+        client._query_json = AsyncMock(
+            return_value={
+                "Volumes": [
+                    {"Name": "vol-a", "UsageData": {"Size": 10}},
+                    {"Name": "vol-b", "UsageData": {"Size": -1}},
+                ]
+            }
+        )
+        driver._get_client = AsyncMock(return_value=client)
+        settings = MagicMock()
+        settings.cargo.root_path = "/nonexistent-cargo-root"
+        with patch("app.drivers.docker.docker.get_settings", return_value=settings):
+            assert await driver.volume_disk_usage("vol-a") == 10
+            assert await driver.volume_disk_usage("vol-b") is None
+            assert await driver.volume_disk_usage("vol-c") is None
+        client._query_json.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_single_create_uses_cdi_when_docker_has_the_device(self):
+        driver = self._driver()
+        driver._gpu_request = "auto"
+        client = MagicMock()
+        client.system.info = AsyncMock(
+            return_value={"DiscoveredDevices": [{"Source": "cdi", "ID": "nvidia.com/gpu=all"}]}
+        )
+        client.containers.create = AsyncMock(return_value=SimpleNamespace(id="container-gpu"))
+        driver._get_client = AsyncMock(return_value=client)
+        driver._ensure_image = AsyncMock()
+        profile = ProfileConfig(
+            id="gpu-test",
+            image="ship:latest",
+            runtime_type="ship",
+            resources=ResourceSpec(gpus="all"),
+        )
+
+        await driver.create(self._session(), profile, self._cargo())
+
+        config = client.containers.create.await_args.kwargs["config"]
+        assert config["HostConfig"]["DeviceRequests"] == [
+            {"Driver": "cdi", "DeviceIDs": ["nvidia.com/gpu=all"]}
         ]
 
     @pytest.mark.asyncio

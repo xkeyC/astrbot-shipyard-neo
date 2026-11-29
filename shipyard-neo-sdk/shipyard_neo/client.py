@@ -123,7 +123,7 @@ class BayClient:
     async def create_sandbox(
         self,
         *,
-        profile: str = "python-default",
+        profile: str = "python-gpu",
         cargo_id: str | None = None,
         ttl: int | None = None,
         idempotency_key: str | None = None,
@@ -131,7 +131,7 @@ class BayClient:
         """Create a new sandbox.
 
         Args:
-            profile: Runtime profile (e.g., "python-default")
+            profile: Runtime profile (e.g., "python-gpu")
             cargo_id: Optional external cargo ID to attach
             ttl: Time-to-live in seconds. None or 0 = no expiry.
             idempotency_key: Optional key for safe retries

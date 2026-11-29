@@ -25,6 +25,9 @@ driver:
 
   docker:
     socket: "unix:///var/run/docker.sock"
+    # GPU request for `gpus: all`: auto (CDI if Docker has nvidia.com/gpu=all,
+    # else --gpus style), cdi (NixOS hosts), nvidia (needs the nvidia runtime)
+    gpu_request: auto
 
     # Bay ↔ Runtime 连通模式：
     # - host_port: Bay 跑在宿主机上（最常见）。通过 publish 端口映射访问 runtime。
@@ -46,7 +49,7 @@ driver:
 
 cargo:
   root_path: "/var/lib/bay/cargos"
-  default_size_limit_mb: 1024
+  default_size_limit_mb: 20480
   mount_path: "/workspace"  # Fixed, do not change
 
 security:
@@ -129,6 +132,14 @@ gc:
   orphan_container:
     enabled: false
 
+  # DiskUsageGC: measures running sandboxes whose profile sets resources.disk
+  # (workspace + container writable layer). At warn_ratio the sandbox reports a
+  # warning on GET /v1/sandboxes/{id}/disk for clients to pass to the agent; at
+  # the full budget its containers are destroyed (the workspace stays).
+  disk_usage:
+    enabled: true
+    warn_ratio: 0.7
+
 # Warm Pool — pre-start standby sandbox instances to reduce cold-start latency.
 # When a user creates a sandbox, Bay first tries to claim an available warm instance;
 # on hit the response is near-instant. On miss, falls back to normal cold create.
@@ -149,26 +160,32 @@ warm_pool:
 #   warm_rotate_ttl: 1800   — seconds before a warm instance is rotated out
 #   warm_claim_timeout_ms: 200  — max time (ms) to attempt claim before fallback
 profiles:
-  - id: python-default
+  # The one sandbox kind: a GPU Python sandbox, also Bay's default profile.
+  - id: python-gpu
     image: "ship:latest"
 
     # 运行时类型，决定使用哪个 Adapter（默认 ship）
-    # 支持的类型：ship、browser（未来）、gpu（未来）
     runtime_type: ship
 
     # runtime 容器内 HTTP 端口（Ship 当前默认是 8123，见 ship 镜像启动日志）
     runtime_port: 8123
 
+    # Sandbox ceiling: 4 CPUs, 8 GiB memory, 20 GiB disk. `disk` covers the
+    # workspace plus what the container writes outside it (enforced by the
+    # disk_usage GC task, see gc.disk_usage). `gpus: all` is Docker-only.
     resources:
-      cpus: 1.0
-      memory: "1g"
+      cpus: 4.0
+      memory: "8g"
+      disk: "20g"
+      gpus: all
+      pids: 1024
     capabilities:
       - filesystem  # includes upload/download
       - shell
       - python
-    idle_timeout: 1800  # 30 minutes
-    warm_pool_size: 1   # Keep 1 pre-warmed instance ready (0 = disable for this profile)
-    
+    idle_timeout: 43200  # 12 hours
+    warm_pool_size: 0   # Do not hold a GPU sandbox until one is requested
+
     # Environment variables injected into the runtime container.
     # These persist across calls and are available in both Python and Shell.
     # Example:
@@ -176,26 +193,15 @@ profiles:
     #   TZ: "Asia/Shanghai"           # Set timezone
     #   LANG: "en_US.UTF-8"           # Set locale
     #   CUSTOM_VAR: "custom_value"    # Custom variable
+    #   # `lmi` (local-multimodal-infra CLI in the ship image). The agent can
+    #   # read these: give it an inference-only token of its own.
+    #   LOCAL_INFRA_URL: "http://lmi-controller:17890"
+    #   LOCAL_INFRA_TOKEN: "<sandbox inference token>"
     env: {}
-    
+
     # Optional: profile-level proxy override
     # proxy:
     #   enabled: false
-
-  - id: python-data
-    image: "ship:data"
-    runtime_type: ship
-    runtime_port: 8123
-    resources:
-      cpus: 2.0
-      memory: "4g"
-    capabilities:
-      - filesystem  # includes upload/download
-      - shell
-      - python
-    idle_timeout: 1800
-    warm_pool_size: 1
-    env: {}
 
   # Example: profile with custom proxy override
   # - id: python-restricted
@@ -215,23 +221,6 @@ profiles:
   #     enabled: true
   #     http_proxy: "http://restricted-proxy:3128"
   #     https_proxy: "http://restricted-proxy:3128"
-
-  # Example: GPU profile (Phase 2+)
-  # - id: python-gpu
-  #   image: "ship:gpu"
-  #   runtime_type: ship
-  #   runtime_port: 8123
-  #   resources:
-  #     cpus: 4.0
-  #     memory: "16g"
-  #   capabilities:
-  #     - filesystem
-  #     - shell
-  #     - ipython
-  #   idle_timeout: 3600
-  #   warm_pool_size: 0   # GPU instances are expensive; disable warm pool
-  #   env:
-  #     CUDA_VISIBLE_DEVICES: "0"
 
   # Multi-container profile: Browser + Python (Phase 2)
   # Uses Ship for code execution and Gull for browser automation

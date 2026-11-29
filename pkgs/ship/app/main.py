@@ -1,10 +1,11 @@
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 from .components.filesystem import router as fs_router
-from .components.ipython import router as ipython_router, get_or_create_kernel
+from .components.ipython import router as ipython_router, get_or_create_kernel, _kernel_lock
 from .components.shell import router as shell_router
 from .components.term import router as term_router
 from .workspace import WORKSPACE_ROOT
+import asyncio
 import logging
 import os
 import re
@@ -23,17 +24,26 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Ship container...")
 
     # 预热 Jupyter Kernel（在后台启动）
-    # 这可以节省首次 /ipython/exec 请求时约 3-5 秒的内核启动时间
+    # 这可以节省首次 /ipython/exec 请求时约 3-5 秒的内核启动时间。
+    # The server must not wait for it: the kernel loads the agent's own
+    # startup files (~/.ipython, ~/.local), which can stall it, and the
+    # workspace keeps them for every later container.
+    warmup = asyncio.create_task(_prewarm_kernel(), name="kernel-prewarm")
+
+    yield
+    warmup.cancel()
+    logger.info("Ship container shutting down")
+
+
+async def _prewarm_kernel() -> None:
     try:
         logger.info("Pre-warming Jupyter kernel...")
-        await get_or_create_kernel()
+        async with _kernel_lock:
+            await asyncio.wait_for(get_or_create_kernel(), timeout=60)
         logger.info("Jupyter kernel pre-warmed successfully")
     except Exception as e:
         # 预热失败不阻止服务启动，首次请求时会重试
-        logger.warning(f"Failed to pre-warm Jupyter kernel: {e}")
-
-    yield
-    logger.info("Ship container shutting down")
+        logger.warning(f"Failed to pre-warm Jupyter kernel: {e!r}")
 
 
 def get_version() -> str:

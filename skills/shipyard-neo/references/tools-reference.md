@@ -1,335 +1,136 @@
-# MCP Tools Reference
+# Sandbox Tools Reference (AstrBot)
 
-Complete parameter reference for all Shipyard Neo MCP tools. All tools are prefixed with `mcp--shipyard___neo--`.
+Tools AstrBot offers for the chat's Shipyard Neo sandbox. None takes a sandbox ID: the sandbox is the one bound to the chat. `*` marks required parameters. Which tools appear depends on the runner and the user's permissions; the Codex runner replaces `astrbot_execute_shell` with `exec_command` / `write_stdin` and adds `apply_patch`.
 
-## Sandbox Management
+## Commands
 
-### `create_sandbox`
+### `exec_command` (Codex runner)
 
-Create a new sandbox environment. Returns `sandbox_id` for subsequent operations.
+Runs a command in a shell session as `shipyard`.
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `profile` | string | No | `python-default` | Runtime profile (e.g., `python-default`, `browser-python`). Use `list_profiles` to discover available options. |
-| `ttl` | integer | No | 43200 | Time-to-live in seconds. Use `0` for no expiration. |
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `cmd`* | string | Command line, run by the shell (`&&`, pipes, redirects work) |
+| `workdir` | string | Working directory (relative paths are relative to `/workspace`) |
+| `yield_time_ms` | integer | Return after this long at the latest (default 10 000, max 30 000); the command keeps running as a session, which is stopped about 30 minutes after it started (detach long jobs with `nohup … &`) |
+| `max_output_tokens` | integer | Output cap for this call (the middle is cut) |
+| `shell` | string | Shell to run `cmd` with |
 
-**Returns**: Sandbox ID, profile, status, capabilities list, TTL. When the sandbox has an active session, also returns `containers` list with each container's name, runtime_type, version, status, capabilities, and health.
+The result has the output, the exit code when the command finished, or the session ID of a command still running.
 
-### `delete_sandbox`
+### `write_stdin` (Codex runner)
 
-Delete a sandbox and clean up all resources (containers + Cargo volume).
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `session_id`* | string | From `exec_command` |
+| `chars` | string | Typed into the session; empty polls for new output |
+| `yield_time_ms` | integer | How long to wait for output (max 30 000) |
+| `max_output_tokens` | integer | Output cap |
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `sandbox_id` | string | Yes | The sandbox ID to delete |
+### `astrbot_execute_shell` (other runners)
 
-### `list_profiles`
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `command`* | string | Command line |
+| `background` | boolean | Start it and return at once |
+| `timeout` | integer | Seconds, at most 300 |
+| `env` | object | Extra environment variables |
 
-List available sandbox profiles. Profiles define runtime capabilities, resource limits, and idle timeout. Call this before `create_sandbox` to discover available profiles.
+## Files
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| *(none)* | — | — | This tool takes no parameters |
+Paths are relative to the workspace root (`notes/todo.md`); `/workspace/notes/todo.md` means the same. Only the read and grep tools accept paths outside `/workspace`.
 
-**Returns**: Profile ID, capabilities (python, shell, filesystem, browser), idle_timeout, and (when available) per-container topology.
+### `apply_patch` (Codex runner)
 
-**Common profiles**:
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `patch`* | string | `*** Begin Patch` / `*** Add File:` / `*** Update File:` / `*** Move to:` / `*** Delete File:` / `*** End Patch` |
 
-| Profile | Containers | Capabilities |
-|---------|-----------|-------------|
-| `python-default` | Ship only | python, shell, filesystem |
-| `browser-python` | Ship + Gull | python, shell, filesystem, browser |
+### `astrbot_file_read_tool`
 
----
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `path`* | string | Text or image file |
+| `offset`, `limit` | integer | Line window for long files |
 
-## Code Execution
+### `astrbot_file_write_tool`
 
-### `execute_python`
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `path`* | string | Parent directories are created |
+| `content`* | string | UTF-8 text |
 
-Execute Python code in a sandbox. Variables persist across calls within the same sandbox session (IPython kernel).
+### `astrbot_file_edit_tool`
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `code` | string | Yes | — | Python code to execute |
-| `timeout` | integer | No | 30 | Execution timeout in seconds (1-300) |
-| `include_code` | boolean | No | false | Include executed code and execution metadata in response |
-| `description` | string | No | — | Description for execution history annotation |
-| `tags` | string | No | — | Comma-separated tags for execution history |
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `path`* | string | |
+| `old`*, `new`* | string | Exact text to replace and its replacement |
+| `replace_all` | boolean | Replace every occurrence |
 
-**Returns**: Success/failure status, output text, execution_id, execution_time_ms. On failure, returns error message.
+### `astrbot_grep_tool`
 
-### `execute_shell`
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `pattern`* | string | ripgrep pattern |
+| `path`, `glob` | string | Where to search |
+| `-A`, `-B`, `-C` | integer | Context lines |
+| `result_limit` | integer | Cap on matches |
 
-Execute a shell command in a sandbox (Ship container).
+### `astrbot_upload_file`
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `command` | string | Yes | — | Shell command to execute |
-| `cwd` | string | No | `/workspace` | Working directory, relative to `/workspace` |
-| `timeout` | integer | No | 30 | Execution timeout in seconds (1-300) |
-| `include_code` | boolean | No | false | Include command and metadata in response |
-| `description` | string | No | — | Description for execution history |
-| `tags` | string | No | — | Comma-separated tags |
+Copies a host file (for example one the user attached) into the sandbox.
 
-**Returns**: Success/failure status, output, exit code, execution_id.
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `local_path`* | string | Host path |
 
----
+### `astrbot_download_file`
 
-## File Operations
+Copies a sandbox file to the host, where the copy stays, and by default sends it to the user too. To only send a file, use `send_message_to_user` with the sandbox path instead.
 
-All paths are relative to `/workspace`.
-
-### `read_file`
-
-Read a file from the sandbox workspace.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `sandbox_id` | string | Yes | Target sandbox |
-| `path` | string | Yes | File path relative to `/workspace` |
-
-**Returns**: File content (auto-truncated at 12,000 chars).
-
-### `write_file`
-
-Write content to a file. Creates parent directories automatically.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `sandbox_id` | string | Yes | Target sandbox |
-| `path` | string | Yes | File path relative to `/workspace` |
-| `content` | string | Yes | Content to write (max 5MB UTF-8 encoded) |
-
-### `list_files`
-
-List files and directories in the sandbox workspace.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `path` | string | No | `.` | Directory path relative to `/workspace` |
-
-**Returns**: List of entries with name, type (file/dir), and size.
-
-### `delete_file`
-
-Delete a file or directory from the sandbox workspace.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `sandbox_id` | string | Yes | Target sandbox |
-| `path` | string | Yes | Path to delete, relative to `/workspace` |
-
-### `upload_file`
-
-Upload a local file to a sandbox workspace. Reads a file from the local filesystem (where the MCP server runs) and uploads it to the sandbox. Supports binary files (images, PDFs, archives, etc.).
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `local_path` | string | Yes | — | Absolute or relative path to the local file. Relative paths are resolved from the MCP server's working directory. |
-| `sandbox_path` | string | No | *(local filename)* | Target path in the sandbox workspace, relative to `/workspace`. If not provided, uses the local file's name. |
-
-**Returns**: Local path, sandbox path, and file size in bytes.
-
-**Constraints**:
-- Max file size: 50MB (configurable via `SHIPYARD_MAX_TRANSFER_FILE_BYTES`)
-- Local file must exist and be a regular file
-
-### `download_file`
-
-Download a file from a sandbox workspace to the local filesystem. Supports binary files (images, PDFs, archives, etc.).
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `sandbox_path` | string | Yes | — | File path in the sandbox, relative to `/workspace` |
-| `local_path` | string | No | *(cwd/filename)* | Local destination path. Absolute or relative to the MCP server's working directory. Parent directories are created automatically. If not provided, saves to the current directory using the sandbox file's name. |
-
-**Returns**: Sandbox path, local path, and file size in bytes.
-
-**Constraints**:
-- Max downloaded file size: 50MB (configurable via `SHIPYARD_MAX_TRANSFER_FILE_BYTES`)
-
----
-
-## Browser Automation
-
-**Important**: These tools execute in the **Gull container**, not Ship. Commands must NOT include the `agent-browser` prefix — it is injected automatically.
-
-### `execute_browser`
-
-Execute a single browser automation command.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox (must have browser capability) |
-| `cmd` | string | Yes | — | Browser command without `agent-browser` prefix (e.g., `open https://example.com`, `snapshot -i`, `click @e1`) |
-| `timeout` | integer | No | 30 | Execution timeout in seconds (1-300) |
-
-**Returns**: Success/failure status, output, exit code.
-
-### `execute_browser_batch`
-
-Execute a sequence of browser commands in order within one request. Use for deterministic sequences that don't need intermediate reasoning.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `commands` | string[] | Yes | — | List of browser commands (without prefix). E.g., `["open https://example.com", "wait --load networkidle", "snapshot -i"]` |
-| `timeout` | integer | No | 60 | Overall timeout in seconds for all commands (1-600) |
-| `stop_on_error` | boolean | No | true | Stop execution if a command fails |
-
-**Returns**: Per-step results (cmd, stdout, stderr, exit_code, duration_ms), total/completed step counts, overall success.
-
----
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `remote_path`* | string | Sandbox path |
+| `also_send_to_user` | boolean | Also send the copy to the chat (default true) |
 
 ## Execution History
 
-### `get_execution_history`
+Bay records every command run through its exec API, AstrBot's own probes included; the IDs are the evidence for skill candidates. With the Codex runner one `exec_command` call shows up as several records that share its 8-character session ID: the one that starts the session (its command text contains your command, quoted inside a wrapper script; its own output is just `tmux-ok`) and the polls that read the session's output (their command text has the session ID, not your command). `success` there is the wrapper's, not your command's exit code. Use the session ID to collect the start record and the poll records with the output, check that output, and annotate them.
 
-Query execution history for a sandbox with optional filters.
+### `astrbot_get_execution_history`
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `exec_type` | string | No | — | Filter by type: `python`, `shell`, `browser`, `browser_batch` |
-| `success_only` | boolean | No | false | Return only successful executions |
-| `limit` | integer | No | 50 | Max entries to return (1-500) |
-| `tags` | string | No | — | Comma-separated tags filter |
-| `has_notes` | boolean | No | false | Return only entries that have notes |
-| `has_description` | boolean | No | false | Return only entries that have description |
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `exec_type` | string | `python`, `shell` or `browser` |
+| `success_only` | boolean | |
+| `limit`, `offset` | integer | Default 100 / 0 |
+| `tags` | string | Comma-separated |
+| `has_notes`, `has_description` | boolean | Only annotated records |
 
-**Returns**: Total count, list of entries with id, exec_type, success, execution_time_ms, description, tags.
+### `astrbot_annotate_execution`
 
-### `get_execution`
-
-Get one full execution record by ID.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `sandbox_id` | string | Yes | Target sandbox |
-| `execution_id` | string | Yes | Execution record ID |
-
-**Returns**: Full record including id, type, success, time_ms, tags, description, notes, code, output, error.
-
-### `get_last_execution`
-
-Get the most recent execution record.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `sandbox_id` | string | Yes | — | Target sandbox |
-| `exec_type` | string | No | — | Filter by type: `python`, `shell`, `browser`, `browser_batch` |
-
-### `annotate_execution`
-
-Add or update description/tags/notes for one execution record.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `sandbox_id` | string | Yes | Target sandbox |
-| `execution_id` | string | Yes | Execution record ID |
-| `description` | string | No | Description text |
-| `tags` | string | No | Comma-separated tags |
-| `notes` | string | No | Agent notes |
-
----
+| Parameter | Type | Notes |
+|-----------|------|-------|
+| `execution_id`* | string | |
+| `description`, `tags`, `notes` | string | |
 
 ## Skill Lifecycle
 
-### `create_skill_candidate`
+See [skills-lifecycle.md](skills-lifecycle.md) for the workflow.
 
-Create a reusable skill candidate from execution IDs.
+| Tool | Parameters |
+|------|------------|
+| `astrbot_create_skill_payload` | `payload`* (a JSON object with `skill_markdown`, plus e.g. `inputs`, `outputs`, `meta`; syncing to a local skill needs that object form), `kind` (default `astrbot_skill_v1`) |
+| `astrbot_get_skill_payload` | `payload_ref`* |
+| `astrbot_create_skill_candidate` | `skill_key`*, `source_execution_ids`* (array), `scenario_key`, `payload_ref` (needed for a release that is synced to a local skill) |
+| `astrbot_list_skill_candidates` | `status`, `skill_key`, `limit`, `offset` |
+| `astrbot_evaluate_skill_candidate` | `candidate_id`*, `passed`* (boolean), `score`, `benchmark_id`, `report` |
+| `astrbot_promote_skill_candidate` | `candidate_id`* (needs a passing evaluation), `stage` (`canary` default, or `stable`), `sync_to_local` (default true; with `stable`, writes `payload.skill_markdown` to the local skill `neo_<skill_key>`; if that sync fails the new release is rolled back, except for the key's first release, which stays active unsynced: fix the cause and run `astrbot_sync_skill_release`). Promoting deactivates the key's other active releases: one active release per `skill_key` |
+| `astrbot_list_skill_releases` | `skill_key`, `active_only`, `stage`, `limit`, `offset` |
+| `astrbot_rollback_skill_release` | `release_id`* (does not re-sync the local skill: run `astrbot_sync_skill_release` afterwards: by `skill_key` it syncs the active stable release only; a canary needs its `release_id` with `require_stable: false`) |
+| `astrbot_sync_skill_release` | `release_id` or `skill_key` (the key's active stable release), `require_stable` (default true; applies to `release_id`) |
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `skill_key` | string | Yes | Skill identifier (e.g., `etl-loader`, `web-scraper`) |
-| `source_execution_ids` | string[] | Yes | Execution IDs used as source evidence |
-| `scenario_key` | string | No | Optional scenario key (e.g., `csv-import`) |
-| `payload_ref` | string | No | Optional payload reference |
-| `summary` | string | No | Human-readable skill summary |
-| `usage_notes` | string | No | Optional usage notes/caveats |
-| `preconditions` | object | No | JSON object for preconditions |
-| `postconditions` | object | No | JSON object for expected outcomes |
+## Browser Container Tools (not in this sandbox)
 
-**Returns**: Candidate ID, skill_key, status, source_execution_ids.
-
-### `evaluate_skill_candidate`
-
-Record evaluation result for a skill candidate.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `candidate_id` | string | Yes | Skill candidate ID |
-| `passed` | boolean | Yes | Whether evaluation passed |
-| `score` | number | No | Evaluation score (e.g., 0.0-1.0) |
-| `benchmark_id` | string | No | Benchmark identifier |
-| `report` | string | No | Evaluation report text |
-
-### `promote_skill_candidate`
-
-Promote a passing skill candidate to release.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `candidate_id` | string | Yes | — | Skill candidate ID |
-| `stage` | string | No | `canary` | Release stage: `canary` or `stable` |
-| `upgrade_of_release_id` | string | No | — | Parent release id for upgrade traceability |
-| `upgrade_reason` | string | No | — | Human-readable or code-like upgrade reason |
-| `change_summary` | string | No | — | Human-readable change summary |
-
-**Returns**: Release ID, skill_key, version, stage, active status.
-
-### `list_skill_candidates`
-
-List skill candidates with optional filters.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `status` | string | No | — | Status filter |
-| `skill_key` | string | No | — | Skill key filter |
-| `limit` | integer | No | 50 | Max items (1-500) |
-| `offset` | integer | No | 0 | Pagination offset |
-
-### `list_skill_releases`
-
-List skill releases with optional filters.
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `skill_key` | string | No | — | Skill key filter |
-| `active_only` | boolean | No | false | Only active releases |
-| `stage` | string | No | — | Stage filter: `canary` or `stable` |
-| `limit` | integer | No | 50 | Max items (1-500) |
-| `offset` | integer | No | 0 | Pagination offset |
-
-### `delete_skill_release`
-
-Soft-delete one release (including active release; server will deactivate it as part of soft-delete).
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `release_id` | string | Yes | Release ID to delete |
-| `reason` | string | No | Optional delete reason for audit trail |
-
-### `delete_skill_candidate`
-
-Soft-delete one candidate that is not referenced by active releases.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `candidate_id` | string | Yes | Candidate ID to delete |
-| `reason` | string | No | Optional delete reason for audit trail |
-
-### `rollback_skill_release`
-
-Rollback an active release to a previous known-good version.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `release_id` | string | Yes | Release ID to rollback from |
-
-**Returns**: New release ID, skill_key, version, rollback_of.
+`astrbot_execute_browser`, `astrbot_execute_browser_batch` and `astrbot_run_browser_skill` drive a separate Gull browser container. The `python-gpu` profile has none, so use `camoufox-cli` in the sandbox instead ([browser.md](browser.md)).

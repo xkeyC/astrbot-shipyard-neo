@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.utils.size import parse_size
 
 
 class ServerConfig(BaseModel):
@@ -55,6 +57,14 @@ class DockerConfig(BaseModel):
 
     # 指定固定宿主机端口（None/0 表示随机端口）
     host_port: int | None = None
+
+    # How a `gpus: all` profile asks Docker for NVIDIA GPUs:
+    # - cdi: CDI device `nvidia.com/gpu=all` (NVIDIA Container Toolkit's CDI
+    #   spec; the only way on NixOS, which has no nvidia runtime)
+    # - nvidia: the legacy `--gpus` request (needs the nvidia runtime/hook)
+    # - auto: cdi when Docker reports the `nvidia.com/gpu=all` CDI device in
+    #   /info (DiscoveredDevices), else nvidia
+    gpu_request: Literal["auto", "cdi", "nvidia"] = "auto"
 
 
 class K8sConfig(BaseModel):
@@ -168,6 +178,23 @@ class ResourceSpec(BaseModel):
     # pane, a shell and the command itself, so a sandbox running many of them
     # needs far more than the handful a single interactive session would.
     pids: int = 1024
+    # Disk budget of the sandbox (e.g. "20g"): its workspace plus what the
+    # container wrote outside it (the writable layer). Docker cannot cap either
+    # on every storage backend, so the disk_usage GC task measures them; see
+    # DiskUsageGCConfig. None = no budget.
+    disk: str | None = None
+
+    @field_validator("disk")
+    @classmethod
+    def _validate_disk(cls, value: str | None) -> str | None:
+        if value is not None and parse_size(value) <= 0:
+            raise ValueError("resources.disk must be a positive size such as '20g'")
+        return value
+
+    @property
+    def disk_bytes(self) -> int | None:
+        """The disk budget in bytes, or None without one."""
+        return parse_size(self.disk) if self.disk is not None else None
 
 
 class ContainerSpec(BaseModel):
@@ -386,6 +413,18 @@ class GCTaskConfig(BaseModel):
     enabled: bool = True
 
 
+class DiskUsageGCConfig(GCTaskConfig):
+    """Disk budget enforcement (profiles with ``resources.disk``).
+
+    Every GC cycle measures each running sandbox. At ``warn_ratio`` of the
+    budget the sandbox gets a warning clients can show the agent
+    (``GET /v1/sandboxes/{id}/disk``); at the full budget its containers are
+    destroyed, which frees what they wrote outside the workspace.
+    """
+
+    warn_ratio: float = Field(default=0.7, gt=0.0, lt=1.0)
+
+
 class GCConfig(BaseModel):
     """Garbage collection configuration.
 
@@ -414,6 +453,7 @@ class GCConfig(BaseModel):
     orphan_cargo: GCTaskConfig = Field(default_factory=GCTaskConfig)
     # OrphanContainerGC is disabled by default due to strict safety requirements
     orphan_container: GCTaskConfig = Field(default_factory=lambda: GCTaskConfig(enabled=False))
+    disk_usage: DiskUsageGCConfig = Field(default_factory=DiskUsageGCConfig)
 
     def get_instance_id(self) -> str:
         """Get resolved instance_id with fallback logic."""
@@ -517,20 +557,13 @@ class Settings(BaseSettings):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     browser_auto_release_enabled: bool = True
 
-    # Default profiles
+    # Default profile: the one sandbox kind, a GPU Python sandbox.
     profiles: list[ProfileConfig] = Field(
         default_factory=lambda: [
             ProfileConfig(
-                id="python-default",
+                id="python-gpu",
                 image="ship:latest",
-                resources=ResourceSpec(cpus=1.0, memory="1g"),
-                capabilities=["filesystem", "shell", "python"],
-                idle_timeout=43200,
-            ),
-            ProfileConfig(
-                id="python-data",
-                image="ship:data",
-                resources=ResourceSpec(cpus=2.0, memory="4g"),
+                resources=ResourceSpec(cpus=4.0, memory="8g", gpus="all", disk="20g"),
                 capabilities=["filesystem", "shell", "python"],
                 idle_timeout=43200,
             ),

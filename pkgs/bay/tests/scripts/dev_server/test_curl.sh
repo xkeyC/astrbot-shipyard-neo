@@ -24,7 +24,7 @@ log_info "Creating sandbox..."
 SANDBOX_JSON=$(curl -s -X POST "$BASE_URL/v1/sandboxes" \
     -H "Content-Type: application/json" \
     -H "X-Owner: $OWNER" \
-    -d '{"profile": "python-default"}')
+    -d '{"profile": "python-gpu"}')
 echo "$SANDBOX_JSON"
 
 SANDBOX_ID=$(echo "$SANDBOX_JSON" | grep -o '"id":"[^"]*"' | cut -d'"' -f4)

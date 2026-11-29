@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,13 +23,21 @@ logger = logging.getLogger(__name__)
 # 固定的执行用户和 workspace
 EXEC_USER = "shipyard"
 WORKSPACE_ROOT = Path("/workspace")
-# The image's PATH (nix profile, cargo, bun, conda, system, CUDA). It is exported
-# again after the login shell's startup files, so a workspace .bashrc cannot
-# hide the toolchains.
+# The PATH the entrypoint built from the NixOS environment (~/.local/bin, nix
+# profiles, the system profile). It is exported again after the login shell's
+# startup files, so a workspace .bashrc cannot hide the toolchains.
 SANDBOX_PATH = os.environ.get(
-    "PATH", "/opt/conda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    "PATH", "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
 )
-PLAYWRIGHT_BROWSERS_PATH = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/ms-playwright")
+# The system profile's bash, never one found on PATH: PATH starts with
+# directories the agent writes (~/.local/bin), and the server must not run a
+# bash planted there.
+_SYSTEM_BASH = "/run/current-system/sw/bin/bash"
+BASH = (
+    _SYSTEM_BASH
+    if os.path.exists(_SYSTEM_BASH)
+    else (shutil.which("bash") or "/bin/bash")
+)
 PROXY_ENV_KEYS = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -167,10 +176,7 @@ def get_background_process(process_id: str) -> Optional[Dict]:
 def _get_env_file_source() -> str:
     """获取环境文件 source 语句"""
     env_file = WORKSPACE_ROOT / ".bay_env.sh"
-    source_cmd = (
-        f"export PATH={shlex.quote(SANDBOX_PATH)} && "
-        f"export PLAYWRIGHT_BROWSERS_PATH={shlex.quote(PLAYWRIGHT_BROWSERS_PATH)} && "
-    )
+    source_cmd = f"export PATH={shlex.quote(SANDBOX_PATH)} && "
     if env_file.exists():
         source_cmd += f"source {env_file} && "
     return source_cmd
@@ -191,8 +197,7 @@ def _get_base_process_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str
             "USER": EXEC_USER,
             "LOGNAME": EXEC_USER,
             "PATH": SANDBOX_PATH,
-            "PLAYWRIGHT_BROWSERS_PATH": PLAYWRIGHT_BROWSERS_PATH,
-            "SHELL": "/bin/bash",
+            "SHELL": BASH,
         }
     )
     process_env.update(_get_runtime_env_overrides())
@@ -247,7 +252,7 @@ async def start_interactive_shell(
                 env_export_cmd = _get_shell_env_export_cmd(env)
 
                 shell_args = [
-                    "/bin/bash",
+                    BASH,
                     "-l",
                     "-c",
                     f"{source_cmd}{env_export_cmd}exec bash -l",
@@ -307,7 +312,7 @@ async def run_command(
 
         if shell:
             exec_args = [
-                "bash",
+                BASH,
                 "-lc",
                 f"{source_cmd}{env_export_cmd}cd {shlex.quote(str(working_dir))} && {command}",
             ]

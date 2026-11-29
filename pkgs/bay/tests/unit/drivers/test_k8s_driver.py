@@ -382,7 +382,7 @@ class TestK8sDriverBuildLabels:
             labels = driver._build_labels(
                 session=mock_session,
                 cargo=mock_cargo,
-                profile_id="python-default",
+                profile_id="python-gpu",
                 runtime_port=8123,
                 extra={"custom": "label"},
             )
@@ -390,7 +390,7 @@ class TestK8sDriverBuildLabels:
             assert labels["bay.session_id"] == "sess-123"
             assert labels["bay.sandbox_id"] == "sb-456"
             assert labels["bay.cargo_id"] == "cargo-789"
-            assert labels["bay.profile_id"] == "python-default"
+            assert labels["bay.profile_id"] == "python-gpu"
             assert labels["bay.runtime_port"] == "8123"
             assert labels["bay.managed"] == "true"
             assert labels["custom"] == "label"

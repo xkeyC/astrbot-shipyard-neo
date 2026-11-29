@@ -29,7 +29,8 @@ class GCRunRequest(BaseModel):
     tasks: list[str] | None = Field(
         default=None,
         description="List of task names to run. None = all enabled tasks. "
-        "Valid names: idle_session, expired_sandbox, orphan_cargo, orphan_container",
+        "Valid names: idle_session, expired_sandbox, orphan_cargo, orphan_container, "
+        "disk_usage",
     )
 
 
@@ -160,5 +161,6 @@ async def get_gc_status(
             "expired_sandbox": {"enabled": gc_config.expired_sandbox.enabled},
             "orphan_cargo": {"enabled": gc_config.orphan_cargo.enabled},
             "orphan_container": {"enabled": gc_config.orphan_container.enabled},
+            "disk_usage": {"enabled": gc_config.disk_usage.enabled},
         },
     )

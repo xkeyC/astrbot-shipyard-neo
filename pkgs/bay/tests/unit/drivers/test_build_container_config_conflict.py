@@ -44,9 +44,9 @@ def _make_multi_profile() -> ProfileConfig:
 
 
 def _make_single_profile() -> ProfileConfig:
-    """A python-default style single-container profile."""
+    """A python-gpu style single-container profile."""
     return ProfileConfig(
-        id="python-default",
+        id="python-gpu",
         image="ship:latest",
         runtime_type="ship",
         runtime_port=8123,
@@ -195,7 +195,7 @@ class TestSingleContainerPathDoesNotUseNetworkingConfig:
         """Verify that the single-container create() method does not
         produce NetworkingConfig in its Docker API payload.
 
-        This is the WORKING path (python-default profile).
+        This is the WORKING path (python-gpu profile).
         _build_container_config is only used by the multi-container path.
         """
         # From docker.py:create() lines 310-316, the config dict has

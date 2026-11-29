@@ -16,7 +16,7 @@ def mock_sandbox_response():
     return {
         "id": "sbx_123",
         "status": "ready",
-        "profile": "python-default",
+        "profile": "python-gpu",
         "cargo_id": "cargo_456",
         "capabilities": ["python", "shell", "filesystem"],
         "created_at": "2026-02-06T00:00:00Z",
@@ -97,7 +97,7 @@ class TestBayClient:
                     {
                         "id": "sbx_1",
                         "status": "ready",
-                        "profile": "python-default",
+                        "profile": "python-gpu",
                         "cargo_id": "cargo_1",
                         "capabilities": ["python"],
                         "created_at": "2026-02-06T00:00:00Z",
@@ -591,7 +591,7 @@ class TestBayClient:
             json={
                 "items": [
                     {
-                        "id": "python-default",
+                        "id": "python-gpu",
                         "image": "shipyard/python:3.12",
                         "resources": {"cpus": 1.0, "memory": "512m"},
                         "capabilities": ["python", "shell", "filesystem"],
@@ -615,7 +615,7 @@ class TestBayClient:
         ) as client:
             profiles = await client.list_profiles()
             assert len(profiles.items) == 2
-            assert profiles.items[0].id == "python-default"
+            assert profiles.items[0].id == "python-gpu"
             assert profiles.items[0].capabilities == ["python", "shell", "filesystem"]
             assert profiles.items[0].idle_timeout == 300
             assert profiles.items[0].resources == {"cpus": 1.0, "memory": "512m"}
@@ -989,3 +989,38 @@ class TestBayClient:
         requests = httpx_mock.get_requests()
         assert len(requests) == 1
         assert str(requests[0].url) == "http://localhost:8000/v1/sandboxes"
+
+
+@pytest.mark.asyncio
+async def test_sandbox_disk_usage(httpx_mock, mock_sandbox_response):
+    """Sandbox.get_disk_usage reads Bay's last measurement and notices."""
+    httpx_mock.add_response(
+        method="GET",
+        url="http://localhost:8000/v1/sandboxes/sbx_123",
+        json=mock_sandbox_response,
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url="http://localhost:8000/v1/sandboxes/sbx_123/disk",
+        json={
+            "sandbox_id": "sbx_123",
+            "state": "warning",
+            "limit_bytes": 21474836480,
+            "used_bytes": 16106127360,
+            "workspace_bytes": 10737418240,
+            "container_bytes": 5368709120,
+            "ratio": 0.75,
+            "warn_ratio": 0.7,
+            "measured_at": "2026-11-29T10:00:00Z",
+            "warning": "Sandbox disk usage is 15.0 GiB of 20.0 GiB (75%) ...",
+            "last_reclaimed_at": None,
+            "reclaim_notice": None,
+        },
+    )
+    async with BayClient(endpoint_url="http://localhost:8000", access_token="test-token") as client:
+        sandbox = await client.get_sandbox("sbx_123")
+        disk = await sandbox.get_disk_usage()
+    assert disk.state == "warning"
+    assert disk.used_bytes == 16106127360
+    assert disk.warning.startswith("Sandbox disk usage")
+    assert disk.reclaim_notice is None

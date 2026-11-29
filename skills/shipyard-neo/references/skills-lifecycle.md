@@ -1,276 +1,78 @@
-# Skill Self-Update Lifecycle
+# Neo Skill Lifecycle (AstrBot)
 
-Shipyard Neo provides infrastructure for turning proven execution patterns into reusable, versioned skills. This document covers the complete lifecycle: evidence collection → candidate creation → evaluation → release → rollback.
+A workflow that worked once becomes a reusable skill through Shipyard Neo's lifecycle: evidence → payload → candidate → evaluation → release. A stable release can be synced to a local AstrBot skill named `neo_<skill_key>`, which later conversations see like any other skill. Never create or patch skill folders by hand for this.
 
-## How the Self-Iteration Mechanism Works in This Project
+## Two Layers
 
-This project follows a **two-layer model**:
+1. **Evidence**: every command the sandbox ran is an immutable execution record (`astrbot_get_execution_history`). It answers "what actually happened".
+2. **Control**: payloads hold the skill content, candidates bind a payload to evidence, evaluations record quality, releases (`canary` / `stable`) say what should be reused. Rollback creates a new release pointing back to an older one.
 
-1. **Evidence Layer (runtime facts)**
-   - Python/Shell/Browser executions are stored as immutable execution history records.
-   - These records are the traceable source-of-truth for what the agent actually did.
+## Workflow
 
-2. **Skill Control Layer (versioned decisions)**
-   - Candidate bundles selected `source_execution_ids`.
-   - Evaluation records quality signals (`passed`, `score`, `report`).
-   - Promotion converts a passing candidate into a release (`canary`/`stable`).
-   - Rollback creates a new release that points back to a previous one.
+### 1. Do the task and find the evidence
 
-In short: **execution history answers "what happened"; release records answer "what should be reused"**.
-
-To make iterations explainable, candidate/promotion can carry semantic metadata:
-
-- Candidate metadata: `summary`, `usage_notes`, `preconditions`, `postconditions`
-- Promotion metadata: `upgrade_of_release_id`, `upgrade_reason`, `change_summary`
-
-These fields help downstream systems render readable skill docs and trace why a release was upgraded.
-
-## Overview
+Run the work normally with `exec_command`. Then look up the records that show it working. One `exec_command` call leaves several records sharing its 8-character session ID: the start record (your command, quoted in a wrapper script) and the polls holding its output; their `success` is the wrapper's, not your command's. Collect them by the session ID, check the output, and annotate those.
 
 ```
-Execute tasks          Annotate         Create           Evaluate         Promote          (Rollback)
-in sandbox      →    executions    →   candidate    →   candidate    →   release     →   if needed
-(execution_ids)       (tags/desc)      (skill_key)     (pass/fail)     (canary/stable)
+astrbot_get_execution_history {"exec_type": "shell", "limit": 20}
+astrbot_get_execution_history {"exec_type": "shell", "tags": "csv-import"}
 ```
 
-Shipyard Neo provides the **self-update infrastructure**, not a fixed training framework:
-
-- **Runtime execution evidence layer**: Auto-records Python/Shell/Browser execution history
-- **Skill control plane**: Candidate → Evaluation → Release → Rollback
-- **Multiple entry points**: REST API / Python SDK / MCP tools
-
-Whether to do online learning, offline evaluation, or A/B release strategies is determined by the upstream Agent system.
-
-## Step-by-Step Workflow
-
-### Step 1: Execute Tasks and Collect Evidence
-
-Execute tasks normally in a sandbox. Each execution returns an `execution_id`:
+Annotate the ones that matter, so they can be found and explained later:
 
 ```
-# Execute Python with description and tags for later retrieval
-execute_python(
-    sandbox_id="xxx",
-    code="import pandas as pd; df = pd.read_csv('data.csv'); print(df.head())",
-    description="Load CSV data",
-    tags="etl,data-loading"
-)
-# Returns: execution_id = "exec-abc123"
-
-execute_python(
-    sandbox_id="xxx",
-    code="df_clean = df.dropna(); df_clean.to_csv('clean.csv')",
-    description="Clean and export data",
-    tags="etl,data-cleaning"
-)
-# Returns: execution_id = "exec-def456"
+astrbot_annotate_execution {"execution_id": "exec-abc123", "description": "Load and validate the CSV", "tags": "etl,csv-import", "notes": "Fails fast on missing id/email columns"}
 ```
 
-### Step 2: Annotate Executions (Optional but Recommended)
+Tags are comma-separated, no spaces inside a tag; keep the vocabulary consistent (`etl`, `scraper`, `report`, ...).
 
-Add description, tags, and notes to executions for better traceability:
-
-```
-annotate_execution(
-    sandbox_id="xxx",
-    execution_id="exec-abc123",
-    description="Load and validate CSV input",
-    tags="etl,data-loading,validated",
-    notes="Handles missing values and type coercion"
-)
-```
-
-**Tag conventions** (recommended):
-
-- Use consistent tag vocabulary: `etl`, `planner`, `retrieval`, `web-scraper`, `stable`
-- Comma-separated, no spaces in individual tags
-- Tags are searchable via `get_execution_history(tags="etl")`
-
-### Step 3: Query Execution History
-
-Review executions before creating a skill candidate:
+### 2. Store the skill content (payload)
 
 ```
-# Get all executions tagged with "etl"
-get_execution_history(
-    sandbox_id="xxx",
-    tags="etl",
-    success_only=true
-)
-
-# Get full details of a specific execution
-get_execution(sandbox_id="xxx", execution_id="exec-abc123")
-
-# Get the most recent Python execution
-get_last_execution(sandbox_id="xxx", exec_type="python")
+astrbot_create_skill_payload {"payload": {
+  "skill_markdown": "---\nname: etl-csv-loader\ndescription: ...\n---\n\n# CSV loader\n...",
+  "inputs": {"csv": "UTF-8 file with id, email"},
+  "outputs": {"clean.csv": "rows without null id"},
+  "meta": {"source": "chat 2026-11-29"}
+}}
 ```
 
-### Step 4: Create Skill Candidate
+Returns `payload_ref` (`blob:...`). Use a JSON object: `skill_markdown` is what becomes the local `SKILL.md` (an array payload, or a candidate without `payload_ref`, cannot be synced to a local skill). Read one back with `astrbot_get_skill_payload {"payload_ref": "blob:..."}`.
 
-Bundle a set of execution IDs into a skill candidate:
-
-```
-create_skill_candidate(
-    skill_key="etl-csv-loader",
-    source_execution_ids=["exec-abc123", "exec-def456"],
-    scenario_key="csv-import",
-    summary="Load CSV, validate schema, clean and export standardized output",
-    usage_notes="Expect UTF-8 CSV input; fail fast on missing required columns",
-    preconditions={"input": "csv", "required_columns": ["id", "email"]},
-    postconditions={"output": "clean.csv", "quality_gate": "no_null_id"}
-)
-# Returns: candidate_id = "cand-xyz789", status = "pending"
-```
-
-**Parameters**:
-
-- `skill_key`: Unique identifier for the skill (e.g., `etl-csv-loader`, `web-scraper-v2`)
-- `source_execution_ids`: Array of execution IDs that serve as evidence/source for this skill
-- `scenario_key` (optional): Identifies the scenario this candidate covers (e.g., `csv-import`, `json-api`)
-- `payload_ref` (optional): Reference to an external payload
-- `summary` (optional): Human-readable summary of skill purpose
-- `usage_notes` (optional): Operational notes / caveats for using the skill
-- `preconditions` (optional): Structured preconditions (JSON object)
-- `postconditions` (optional): Structured expected outcomes (JSON object)
-
-### Payload Format and Replay Behavior (Important)
-
-`create_skill_payload` currently accepts only:
-
-- JSON object
-- JSON array
-
-Top-level scalar payloads (`string`/`number`/`boolean`/`null`) are invalid.
-
-`payload_ref` is a stable blob reference (`blob:...`) and can be used in two ways:
-
-1. **Generic payload storage/lookup**
-   - Use `create_skill_payload` to store payload data
-   - Use `get_skill_payload` to retrieve payload content by `payload_ref`
-
-2. **Attach to candidate as external payload**
-   - Set candidate `payload_ref` when creating a candidate
-
-Replay support matrix:
-
-- **Browser skill replay: supported**
-  - `/{sandbox_id}/browser/skills/{skill_key}/run` replays commands from candidate payload
-  - Candidate payload must be a JSON object with a non-empty `commands` array
-- **Python/Shell skill replay: not supported yet**
-  - Python/Shell can be re-executed directly, but there is no release-based `run_*_skill` replay endpoint currently
-
-### Step 5: Evaluate Skill Candidate
-
-Record evaluation results for the candidate:
+### 3. Create the candidate
 
 ```
-evaluate_skill_candidate(
-    candidate_id="cand-xyz789",
-    passed=true,
-    score=0.95,
-    benchmark_id="bench-etl-001",
-    report="All test cases passed. CSV parsing handles edge cases correctly."
-)
+astrbot_create_skill_candidate {"skill_key": "etl-csv-loader", "source_execution_ids": ["exec-abc123", "exec-def456"], "scenario_key": "csv-import", "payload_ref": "blob:..."}
 ```
 
-**Best practices**:
+Returns `candidate_id`. `skill_key` is the stable identity of the skill across versions; `source_execution_ids` must be real records from step 1.
 
-- Always evaluate before promoting — never promote an unevaluated candidate
-- Include a meaningful `report` for auditability
-- Use consistent `benchmark_id` values for reproducibility
+### 4. Evaluate it
 
-### Step 6: Promote to Release
-
-Promote a passing candidate to release:
+Re-run the workflow (or a test of it) and record the result. Promotion needs a passing evaluation (`passed: true`); without one it is refused:
 
 ```
-# Start with canary
-promote_skill_candidate(
-    candidate_id="cand-xyz789",
-    stage="canary",
-    upgrade_reason="manual_promote",
-    change_summary="Add strict schema validation and null-safe export",
-    upgrade_of_release_id="rel-000"
-)
-# Returns: release_id = "rel-001", version = 1, stage = "canary", active = true
-
-# Later, promote to stable after canary validation
-promote_skill_candidate(
-    candidate_id="cand-xyz789",
-    stage="stable",
-    upgrade_reason="canary_passed",
-    change_summary="Canary metrics stable for 7 days"
-)
+astrbot_evaluate_skill_candidate {"candidate_id": "cand-xyz", "passed": true, "score": 0.95, "report": "3/3 sample files cleaned, schema check works"}
 ```
 
-**Release stages**:
-
-| Stage | Purpose |
-|-------|---------|
-| `canary` | Limited rollout for validation. Start here. |
-| `stable` | Full production release. Promote after canary succeeds. |
-
-### Step 7: Monitor, Cleanup and Rollback (If Needed)
-
-List active releases, optionally delete stale inactive records, and rollback if issues arise:
+### 5. Release
 
 ```
-# List active releases for a skill
-list_skill_releases(
-    skill_key="etl-csv-loader",
-    active_only=true
-)
-
-# Delete stale inactive release/candidate records (soft-delete)
-delete_skill_release(release_id="rel-000", reason="cleanup")
-delete_skill_candidate(candidate_id="cand-old", reason="obsolete")
-
-# Rollback to previous version
-rollback_skill_release(release_id="rel-001")
-# Returns: new_release_id, version, rollback_of = "rel-001"
+astrbot_promote_skill_candidate {"candidate_id": "cand-xyz", "stage": "canary"}
+astrbot_promote_skill_candidate {"candidate_id": "cand-xyz", "stage": "stable", "sync_to_local": true}
 ```
 
-## Query Tools
+`canary` keeps it Neo-side for trial. `stable` with `sync_to_local: true` (the default) writes `payload.skill_markdown` to the local skill `neo_etl-csv-loader`; if that sync fails, the new release is rolled back (the key's first release has nothing to roll back to: it stays active, and `astrbot_sync_skill_release` retries the sync). A `skill_key` has one active release at a time: promoting a canary deactivates the current stable one (the local `neo_*` skill keeps the stable content until the next stable sync). `astrbot_sync_skill_release {"skill_key": "etl-csv-loader"}` re-syncs the active stable release later.
 
-### List Candidates
+### 6. Update or roll back
 
-```
-# All candidates for a skill
-list_skill_candidates(skill_key="etl-csv-loader")
+- **Update**: new payload, new candidate (same `skill_key`), evaluate, promote. Do not edit the old local folder.
+- **Inspect**: `astrbot_list_skill_candidates {"skill_key": "etl-csv-loader"}`, `astrbot_list_skill_releases {"skill_key": "etl-csv-loader", "active_only": true}`.
+- **Roll back**: `astrbot_rollback_skill_release {"release_id": "rel-002"}` creates a new release that points back to the previous one; then `astrbot_sync_skill_release {"skill_key": "etl-csv-loader"}` updates the local skill if the now active release is stable. Syncing by `skill_key` only looks for an active stable release; to sync a canary, pass its `release_id` with `require_stable: false`.
 
-# Filter by status
-list_skill_candidates(status="pending")
+## Practices
 
-# Paginate
-list_skill_candidates(limit=10, offset=20)
-```
-
-### List Releases
-
-```
-# All releases for a skill
-list_skill_releases(skill_key="etl-csv-loader")
-
-# Only active releases
-list_skill_releases(active_only=true)
-
-# Filter by stage
-list_skill_releases(stage="stable")
-```
-
-## Recommended Practices
-
-1. **Tag standardization**: Maintain a consistent tag vocabulary across the team
-2. **Evaluate before promote**: Never directly promote an unevaluated candidate
-3. **Staged rollout**: Always start with `canary`, then promote to `stable`
-4. **Rollback automation**: Bind critical metrics to rollback triggers
-5. **Evidence traceability**: Candidates must retain `source_execution_ids` for audit
-6. **Meaningful annotations**: Use `description` and `notes` to capture reasoning and context
-
-## Built-in Stability Guarantees
-
-1. **SDK retry strategy**: `GET/PUT/DELETE` auto-retry; `POST` retries only with `idempotency_key`
-2. **Error semantics preserved**: Non-JSON error pages mapped to semantic exceptions (e.g., `NotFoundError`)
-3. **MCP parameter validation**: Missing required parameters return readable `Validation Error`, not raw `KeyError`
-4. **MCP output truncation**: Long tool outputs auto-truncated with marker to prevent context explosion
-5. **Bounded cache**: Sandbox cache has LRU eviction to prevent unbounded memory growth
+1. Evaluate (required) before promoting; start with `canary` for anything others will rely on.
+2. Keep evidence honest: candidates must point at executions that really did the work.
+3. Put the reasoning (preconditions, pitfalls, what was tried) into `skill_markdown` and the annotations, not only the commands.
+4. Browser-skill replay (`astrbot_run_browser_skill`) needs a Gull browser container, which this sandbox does not have; a skill that uses the browser describes its `camoufox-cli` steps in `skill_markdown` instead.

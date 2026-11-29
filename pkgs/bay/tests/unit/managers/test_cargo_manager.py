@@ -30,7 +30,7 @@ def fake_settings() -> Settings:
         driver={"type": "docker"},
         profiles=[
             ProfileConfig(
-                id="python-default",
+                id="python-gpu",
                 image="ship:latest",
                 resources=ResourceSpec(cpus=1.0, memory="1g"),
                 capabilities=["filesystem", "shell", "ipython"],
@@ -312,7 +312,7 @@ class TestCargoManagerDelete:
         sandbox = Sandbox(
             id="sandbox-test-123",
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             cargo_id=cargo.id,
             deleted_at=None,  # Active sandbox
         )
@@ -340,7 +340,7 @@ class TestCargoManagerDelete:
         sandbox = Sandbox(
             id="sandbox-deleted-123",
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             cargo_id=cargo.id,
             deleted_at=utcnow(),  # Soft-deleted
         )
@@ -371,7 +371,7 @@ class TestCargoManagerDelete:
         sandbox = Sandbox(
             id="sandbox-active",
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             cargo_id=cargo.id,
             deleted_at=None,  # Active
         )
@@ -399,7 +399,7 @@ class TestCargoManagerDelete:
         sandbox = Sandbox(
             id="sandbox-softdel",
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             cargo_id=cargo.id,
             deleted_at=utcnow(),  # Soft-deleted
         )
@@ -450,7 +450,7 @@ class TestCargoManagerDelete:
         sandbox = Sandbox(
             id="sandbox-active",
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             cargo_id=cargo.id,
             deleted_at=None,
         )

@@ -47,7 +47,7 @@ def _multi_profile() -> ProfileConfig:
 def _single_profile() -> ProfileConfig:
     """Create a single-container profile."""
     return ProfileConfig(
-        id="python-default",
+        id="python-gpu",
         image="ship:latest",
         runtime_type="ship",
         runtime_port=8123,

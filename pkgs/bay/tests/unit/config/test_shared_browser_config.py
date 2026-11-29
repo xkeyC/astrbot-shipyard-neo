@@ -102,7 +102,7 @@ class TestBackwardCompat:
 
     def test_legacy_profile_no_browser_field(self):
         p = ProfileConfig(
-            id="python-default",
+            id="python-gpu",
             image="ship:latest",
             runtime_type="ship",
             runtime_port=8123,

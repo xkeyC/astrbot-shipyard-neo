@@ -99,7 +99,7 @@ class TestSandboxResponseWithContainers:
         resp = SandboxResponse(
             id="sb-test",
             status="ready",
-            profile="python-default",
+            profile="python-gpu",
             cargo_id="cargo-test",
             capabilities=["python"],
             created_at=utcnow(),
@@ -150,7 +150,7 @@ class TestSandboxResponseWithContainers:
         resp = SandboxResponse(
             id="sb-test",
             status="ready",
-            profile="python-default",
+            profile="python-gpu",
             cargo_id="cargo-test",
             capabilities=["python"],
             created_at=now,
@@ -177,7 +177,7 @@ class TestSandboxResponseWithContainers:
         resp = SandboxResponse(
             id="sb-test",
             status="idle",
-            profile="python-default",
+            profile="python-gpu",
             cargo_id="cargo-test",
             capabilities=["python"],
             created_at=utcnow(),

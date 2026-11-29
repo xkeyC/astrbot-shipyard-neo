@@ -38,7 +38,7 @@ def fake_settings() -> Settings:
         driver={"type": "docker"},
         profiles=[
             ProfileConfig(
-                id="python-default",
+                id="python-gpu",
                 image="ship:latest",
                 resources=ResourceSpec(cpus=1.0, memory="1g"),
                 capabilities=["filesystem", "shell", "python"],
@@ -73,7 +73,7 @@ async def db_session(fake_settings: Settings):
 
 @pytest.fixture
 def profile(fake_settings: Settings) -> ProfileConfig:
-    profile = fake_settings.get_profile("python-default")
+    profile = fake_settings.get_profile("python-gpu")
     assert profile is not None
     return profile
 

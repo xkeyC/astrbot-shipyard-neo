@@ -1,6 +1,7 @@
 import asyncio
 import os
 import shlex
+import stat
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -81,13 +82,19 @@ async def ensure_kernel_running(km: AsyncKernelManager):
 def _load_env_file() -> dict[str, str]:
     """从 .bay_env.sh 加载环境变量"""
     env_file = WORKSPACE_ROOT / ".bay_env.sh"
-    if not env_file.exists():
+    # In the agent's workspace: a regular file of sane size only (a FIFO
+    # would block the event loop, and with it the whole server).
+    if not env_file.is_file() or env_file.stat().st_size > 1024 * 1024:
         return {}
 
     env_vars = {}
     try:
-        with open(env_file, "r", encoding="utf-8") as f:
-            for line in f:
+        fd = os.open(env_file, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return {}
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            for line in f.read(1024 * 1024).splitlines():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
@@ -175,11 +182,16 @@ async def _init_kernel_matplotlib(km: AsyncKernelManager):
         # 执行初始化代码
         msg_id = kc.execute(full_init_code, silent=True, store_history=False)
 
-        # 等待执行完成
-        timeout = 10
+        # 等待执行完成. One deadline for the whole wait: a kernel that keeps
+        # printing (the agent's startup hooks) must not hold it forever.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 15
         while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
             try:
-                msg = await asyncio.wait_for(kc.get_iopub_msg(), timeout=timeout)
+                msg = await asyncio.wait_for(kc.get_iopub_msg(), timeout=remaining)
                 if (
                     _is_reply_to(msg, msg_id)
                     and msg["msg_type"] == "status"

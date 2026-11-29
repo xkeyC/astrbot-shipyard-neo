@@ -46,11 +46,12 @@
 ```
 pkgs/ship/
 ├── run.py                    # Uvicorn 启动入口
-├── Dockerfile                # 基于 Arch Linux 构建（conda、uv、bun、rustup、Nix、CUDA）
-├── entrypoint.sh             # 容器入口：修复 /workspace 权限后启动应用
+├── flake.nix / flake.lock    # 容器里的 NixOS（nixpkgs、nix-index-database 输入）
+├── nix/configuration.nix     # NixOS 配置：系统包、Python 环境、CUDA、nix-ld、字体、用户
+├── Dockerfile                # Nix 构建 NixOS 闭包 → scratch 镜像，构建时激活；camoufox-cli
+├── entrypoint.sh             # 容器入口：镜像源、GPU 驱动库、/workspace 权限，再降权启动
 ├── Makefile                  # 构建/运行/测试快捷命令
-├── pyproject.toml            # 项目元数据与依赖
-├── requirements.txt          # pip 兼容依赖列表
+├── pyproject.toml            # 项目元数据与依赖（本地开发和测试用；镜像里的依赖来自 nixpkgs）
 ├── app/
 │   ├── __init__.py
 │   ├── main.py               # FastAPI 应用定义、路由注册、生命周期
@@ -103,7 +104,7 @@ pkgs/ship/
 ### 3.4 IPython 组件 — [`ipython.py`](../pkgs/ship/app/components/ipython.py)
 
 - **单例内核模式**：每个 Ship 容器维护一个 `AsyncKernelManager` 实例
-- 内核跑在 conda base 的 Python（`/opt/conda/bin/python`）上：Ship 服务 venv 里的 kernelspec `python3` 指向它，所以 agent 往 conda base 装的包在内核里直接可用
+- 内核跑在 agent 用的 `sandbox-python3-env` 上：`/etc/ship/run` 把 `JUPYTER_PATH` 指向一份 kernelspec，`python3` 内核就是系统 PATH 上那个 python，agent `pip install` 到 `~/.local` 的包在内核里直接可用
 - 启动时通过 `start_kernel(cwd="/workspace")` 将内核工作目录设为沙箱根
 - 内核初始化包括 **matplotlib 中文/emoji 字体配置**（Noto CJK + WenQuanYi + Noto Color Emoji + Symbola fallback）
 - 支持文本输出和 Base64 PNG 图像输出
@@ -151,15 +152,15 @@ shipyard (UID 1000, GID 1000)
   └─ 运行 FastAPI 应用、IPython 内核、Shell 命令和终端
   └─ HOME=/workspace
   └─ 没有 sudo，没有 capability；no_new_privs 让 setuid 程序也拿不回 root
-  └─ 拥有用户态工具链目录：/opt/conda、/opt/rustup、/opt/cargo、/opt/bun、/nix
+  └─ 拥有 /nix（单用户 Nix 的 store）和 /var/cache/shipyard（cargo、bun、uv、Camoufox 等缓存）
 ```
 
 关键实现（见 [`entrypoint.sh`](../pkgs/ship/entrypoint.sh) 与 [`user_manager.py`](../pkgs/ship/app/components/user_manager.py)）：
 
 - Shell 命令执行: `bash -lc "export PATH=... && source .bay_env.sh && cd <cwd> && <command>"`
 - 交互式终端: `bash -l`（通过 PTY fork）
-- Ship 服务运行在 root 拥有的 `/opt/ship/venv`（uv 管理的 Python 3.13），agent 改动 conda base 不会影响它
-- 系统目录对 shipyard 只读，`pacman` 无法使用；系统级工具通过 `nix profile install` 安装
+- Ship 服务用自己的 Nix Python 环境（只读 store 路径），agent `pip install` 不会影响它
+- 系统目录对 shipyard 只读；其它软件用 `nix shell nixpkgs#...` 或 comma（`, <命令>`）运行
 
 ### 4.3 路径沙箱（第三层）
 
@@ -192,60 +193,51 @@ Shell 命令执行也有独立的路径校验逻辑（`cwd` 参数必须在 `/wo
 
 ## 5. 容器构建
 
-Ship 使用 Arch Linux 基础镜像（`archlinux:base-devel`）构建（见 [`Dockerfile`](../pkgs/ship/Dockerfile)）。
+容器里是一套 NixOS（[`flake.nix`](../pkgs/ship/flake.nix) +
+[`nix/configuration.nix`](../pkgs/ship/nix/configuration.nix)，`boot.isContainer`，不跑 systemd）。
 
-### 5.1 Python 环境
-
-```
-/opt/conda    Miniforge，conda base 固定为 Python 3.13，归 shipyard 所有
-              └─ uv pip install requirements-sandbox.txt（数据、文档、Playwright、ipykernel）
-/opt/ship     Ship 服务：uv 管理的 Python 3.13 + venv，安装 requirements.txt（FastAPI、jupyter-client）
-              └─ venv/share/jupyter/kernels/python3 → /opt/conda/bin/python
-```
-
-`pyproject.toml` 的 `dependencies` 只含服务依赖，预装给 agent 的库在 `sandbox` extra 里；
-两份 requirements 由 `uv export` 生成。
-
-### 5.2 最终镜像
+### 5.1 构建过程（[`Dockerfile`](../pkgs/ship/Dockerfile)）
 
 ```
-archlinux:base-devel
-  ├─ pacman（构建期，可用 PACMAN_MIRROR 指定镜像）:
-  │   ├─ 构建: base-devel, cmake, ninja, meson, pkgconf
-  │   ├─ 工具链: uv, bun, rustup, nix
-  │   ├─ CLI: git, git-lfs, openssh, curl, wget, jq, ripgrep, fd, sqlite, tmux, htop, lsof, iproute2, rsync, tree, zip/unzip/7z, vim, nano
-  │   ├─ 媒体/文档: ffmpeg, imagemagick, poppler
-  │   ├─ 字体: noto-fonts, noto-fonts-cjk, noto-fonts-emoji, wqy-microhei, wqy-zenhei, ttf-dejavu
-  │   ├─ 浏览器运行库: nss, gtk3, alsa-lib, libcups, libxss, ...
-  │   └─ GPU: cuda（/opt/cuda，含 nvcc）, cudnn；移除 opencl-nvidia，驱动库由 Container Toolkit 注入
-  │
-  ├─ 用户 shipyard (UID 1000)，不在 sudoers 中
-  ├─ Miniforge /opt/conda + 预装 Python 库
-  ├─ Playwright Chromium → /ms-playwright
-  ├─ rustup stable（minimal + rustfmt + clippy）→ /opt/rustup, /opt/cargo
-  ├─ 单用户 Nix → /nix；nixpkgs 预取进 store，/etc/nix/registry.json 把 `nixpkgs` 固定到它
-  ├─ node / npx → bun 的转发脚本（/usr/local/bin）
-  ├─ Ship 服务 venv /opt/ship
+builder: nixos/nix
+  └─ nix build .#system（substituters: NIX_MIRROR → cache.nixos.org → cache.nixos-cuda.org）
+  └─ nix copy --to /rootfs（闭包 + Nix 数据库），profiles/system → 这份 system
+最终镜像: FROM scratch
+  ├─ /nix（归 shipyard，单用户 Nix，agent 可直接 nix shell / comma）
+  ├─ RUN activate + systemd-tmpfiles（/etc、用户、/run/current-system、/lib64 的 nix-ld 加载器）
+  ├─ /opt/camoufox-cli（root 拥有的 venv：camoufox-cli 0.8.0 + 它锁定的 camoufox/playwright、GeoIP 库）
+  ├─ /var/cache/shipyard/camoufox（Camoufox 浏览器，归 shipyard）
   ├─ matplotlib 字体缓存预热（$XDG_CACHE_HOME=/var/cache/shipyard）
-  │
-  └─ ENTRYPOINT: entrypoint.sh（root → setpriv 降权）→ CMD: /opt/ship/venv/bin/python run.py
+  ├─ COPY . /app
+  └─ ENTRYPOINT: entrypoint.sh（root → setpriv 降权）→ CMD: /etc/ship/run
+```
+
+### 5.2 Python 环境
+
+```
+sandbox-python3-env   agent 和 IPython 内核用：nixpkgs 的 Python 3.13 + 预装库（系统 PATH 上的 python）
+                      └─ pip.conf: prefix = /workspace/.local（pip install 进 ~/.local，user site 开启）
+ship-run              Ship 服务：单独的 python3.13 环境（FastAPI、uvicorn、jupyter-client）
+                      └─ JUPYTER_PATH 里的 kernel.json → sandbox-python3-env
 ```
 
 ### 5.3 入口流程
 
 [`entrypoint.sh`](../pkgs/ship/entrypoint.sh) 在容器启动时：
 
-1. 把 `SHIPYARD_*_MIRROR` 翻译成各包管理器的设置并 export（cargo 写入 `$CARGO_HOME/config.toml`），见 [`deploy/docker/README.md`](../deploy/docker/README.md#沙箱包管理镜像源)
-2. 生成 `/workspace/.bay_env.sh`，去掉旧镜像写进 `.bashrc` 的固定 PATH，建立 `~/.nix-profile` 链接
-3. 修复 `/workspace` 目录所有权为 `shipyard:shipyard`（处理卷挂载权限问题）
-4. 注入内置 skills 到 `/workspace/skills/`（per-skill overwrite，见 [§10](#10-扩展机制--built-in-skills-注入)）
-5. `exec setpriv ... -- "$@"` 以 shipyard 身份执行 CMD（`/opt/ship/venv/bin/python run.py`）
+1. source `/etc/set-environment`（登录 shell 会得到的 PATH 和 NixOS 环境变量）
+2. 把 `SHIPYARD_*_MIRROR` 翻译成各工具的设置并 export（cargo 写入 `$CARGO_HOME/config.toml`，Nix 镜像作为带 priority 的 `extra-substituters`），见 [`deploy/docker/README.md`](../deploy/docker/README.md#沙箱包管理镜像源)
+3. 把 NVIDIA runtime 注入的宿主驱动库链接进 `/run/opengl-driver/lib`（宿主是 NixOS 时 CDI 已挂好）
+4. 生成 `/workspace/.bay_env.sh`，去掉旧镜像写进 `.bashrc` 的固定 PATH，建立 `~/.nix-profile` 链接
+5. 修复 `/workspace` 目录所有权为 `shipyard:shipyard`（处理卷挂载权限问题）
+6. 注入内置 skills 到 `/workspace/skills/`（per-skill overwrite，见 [§10](#10-扩展机制--built-in-skills-注入)）
+7. `exec setpriv ... -- catatonit -- "$@"` 以 shipyard 身份执行 CMD（`/etc/ship/run`）
 
 ### 5.4 应用启动流程
 
 ```
-/opt/ship/venv/bin/python run.py   (shipyard)
-  └─ uvicorn "app.main:app" host=0.0.0.0 port=8123
+/etc/ship/run   (shipyard)
+  └─ ship 的 python3 run.py → uvicorn "app.main:app" host=0.0.0.0 port=8123
        └─ lifespan 启动:
             └─ 预热 Jupyter Kernel (get_or_create_kernel)
                  ├─ AsyncKernelManager().start_kernel(cwd="/workspace")
@@ -254,22 +246,18 @@ archlinux:base-devel
        └─ 开始接收请求
 ```
 
-### 5.5 预装软件清单
+### 5.5 预装软件清单（NixOS 系统包）
 
 | 类别 | 工具 | 用途 |
 |------|------|------|
-| Python | 3.13（conda base） | 运行时 + IPython 内核；conda / uv 安装依赖 |
-| bun | 系统包 | 代替 Node.js；`node`、`npx` 转发给 bun |
-| Rust | rustup stable | rustc、cargo、rustfmt、clippy |
-| Nix | 单用户 | `nix profile install nixpkgs#...` 安装其它系统工具 |
-| CUDA / cuDNN | 系统包 | `/opt/cuda`，含 nvcc |
-| Git | 系统包 | 版本控制 |
-| matplotlib | Python 包 | 图表绘制（含中文字体） |
-| pandas/numpy/scikit-learn | Python 包 | 数据科学 |
-| Pillow/OpenCV | Python 包 | 图像处理 |
-| pdfplumber/pypdf/reportlab | Python 包 | PDF 处理 |
-| python-docx/python-pptx/openpyxl | Python 包 | Office 文档处理 |
-| beautifulsoup4/lxml | Python 包 | HTML/XML 解析 |
+| Python | 3.13 + 预装库，uv | 运行时 + IPython 内核；`pip install` 装到 `~/.local` |
+| Node.js / bun | nodejs 24、bun | JS/TS；`npm -g` 装到 `~/.local` |
+| Rust | rustc、cargo、rustfmt、clippy、rust-analyzer | |
+| Nix | 单用户、flakes、comma、nix-index 数据库 | `nix shell nixpkgs#...` / `, <命令>` 运行其它软件 |
+| CUDA / cuDNN | cudaPackages.cudatoolkit、cudnn | `CUDA_HOME`，含 nvcc |
+| 浏览器 | camoufox-cli + Camoufox | 反指纹 Firefox，snapshot/ref 命令；`camoufox-python` 跑 Python API |
+| 构建 / CLI / 媒体 | gcc、cmake、meson、git、ripgrep、ffmpeg、ImageMagick、poppler … | |
+| 数据 / 文档 | pandas、numpy、scipy、scikit-learn、matplotlib、Pillow、OpenCV、pdfplumber、pypdf、reportlab、python-docx、python-pptx、openpyxl、bs4、lxml | Python 包 |
 
 ---
 

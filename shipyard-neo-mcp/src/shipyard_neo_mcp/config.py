@@ -46,7 +46,7 @@ def get_config() -> dict[str, Any]:
             "Set it in your MCP configuration."
         )
 
-    default_profile = os.environ.get("SHIPYARD_DEFAULT_PROFILE", "python-default")
+    default_profile = os.environ.get("SHIPYARD_DEFAULT_PROFILE", "python-gpu")
 
     # Allow ttl=0 for infinite TTL.
     default_ttl_raw = os.environ.get("SHIPYARD_DEFAULT_TTL", "43200")

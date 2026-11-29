@@ -32,7 +32,7 @@ def fake_settings() -> Settings:
         driver={"type": "docker"},
         profiles=[
             ProfileConfig(
-                id="python-default",
+                id="python-gpu",
                 image="ship:latest",
                 resources=ResourceSpec(cpus=1.0, memory="1g"),
                 capabilities=["filesystem", "shell", "ipython"],
@@ -101,14 +101,14 @@ class TestSandboxManagerCreate:
         # Act
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
 
         # Assert sandbox exists
         assert sandbox is not None
         assert sandbox.id.startswith("sandbox-")
         assert sandbox.owner == "test-user"
-        assert sandbox.profile_id == "python-default"
+        assert sandbox.profile_id == "python-gpu"
         assert sandbox.cargo_id is not None
         assert sandbox.current_session_id is None  # No session created initially
         assert sandbox.deleted_at is None
@@ -136,7 +136,7 @@ class TestSandboxManagerCreate:
         # Act
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=3600,  # 1 hour
         )
 
@@ -155,7 +155,7 @@ class TestSandboxManagerCreate:
         # Act
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=None,
         )
 
@@ -171,7 +171,7 @@ class TestSandboxManagerCreate:
         # Act
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
 
         # Assert
@@ -201,7 +201,7 @@ class TestSandboxManagerStop:
             id="sess-test-123",
             sandbox_id=sandbox.id,
             runtime_type="ship",
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="fake-container-1",
             endpoint="http://localhost:8123",
             desired_state=SessionStatus.RUNNING,
@@ -240,7 +240,7 @@ class TestSandboxManagerList:
             id="sess-ready-1",
             sandbox_id=sandbox_ready.id,
             runtime_type="ship",
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="fake-container-1",
             endpoint="http://localhost:8123",
             desired_state=SessionStatus.RUNNING,
@@ -296,7 +296,7 @@ class TestSandboxManagerList:
             id="sess-test-456",
             sandbox_id=sandbox.id,
             runtime_type="ship",
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="fake-container-1",
             observed_state=SessionStatus.RUNNING,
         )
@@ -482,7 +482,7 @@ class TestSandboxManagerExtendTTL:
     async def test_extend_ttl_success(self, sandbox_manager: SandboxManager):
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=3600,
         )
         assert sandbox.expires_at is not None
@@ -500,7 +500,7 @@ class TestSandboxManagerExtendTTL:
     async def test_extend_ttl_rejects_infinite(self, sandbox_manager: SandboxManager):
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=None,
         )
         assert sandbox.expires_at is None
@@ -515,7 +515,7 @@ class TestSandboxManagerExtendTTL:
     async def test_extend_ttl_rejects_expired(self, sandbox_manager: SandboxManager):
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=3600,
         )
         assert sandbox.expires_at is not None
@@ -534,7 +534,7 @@ class TestSandboxManagerExtendTTL:
     async def test_extend_ttl_rejects_non_positive(self, sandbox_manager: SandboxManager):
         sandbox = await sandbox_manager.create(
             owner="test-user",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=3600,
         )
 

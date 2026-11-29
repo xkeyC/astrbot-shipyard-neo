@@ -10,6 +10,7 @@ from shipyard_neo.capabilities.filesystem import FilesystemCapability
 from shipyard_neo.capabilities.python import PythonCapability
 from shipyard_neo.capabilities.shell import ShellCapability
 from shipyard_neo.types import (
+    DiskUsageInfo,
     ExecutionHistoryEntry,
     ExecutionHistoryList,
     SandboxInfo,
@@ -62,7 +63,7 @@ class Sandbox:
 
     @property
     def profile(self) -> str:
-        """Profile ID (e.g., 'python-default')."""
+        """Profile ID (e.g., 'python-gpu')."""
         return self._info.profile
 
     @property
@@ -151,6 +152,11 @@ class Sandbox:
         Does NOT start a session if none exists.
         """
         await self._http.post(f"/v1/sandboxes/{self.id}/keepalive")
+
+    async def get_disk_usage(self) -> DiskUsageInfo:
+        """Disk usage as of Bay's last GC cycle, with agent-facing notices."""
+        response = await self._http.get(f"/v1/sandboxes/{self.id}/disk")
+        return DiskUsageInfo.model_validate(response)
 
     # Execution history methods
 

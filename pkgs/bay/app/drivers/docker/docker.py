@@ -20,7 +20,9 @@ Note: runtime_port is provided by ProfileConfig (do not hardcode Ship port here)
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -64,10 +66,59 @@ def _parse_memory(memory_str: str) -> int:
     return int(memory_str)
 
 
-def _gpu_device_requests(spec: "ContainerSpec") -> list[dict[str, Any]] | None:
-    """Map an explicit Ship GPU opt-in to Docker Engine DeviceRequests."""
+def _tree_bytes(root: Path) -> tuple[int, int]:
+    """Disk space a directory tree takes (allocated blocks, hard links once).
+
+    Returns:
+        (bytes, entries that could not be read). Unreadable entries (e.g. a
+        0700 directory the agent made, when Bay is not root) are not counted.
+    """
+    total = 0
+    unreadable = 0
+    seen: set[tuple[int, int]] = set()
+    stack = [str(root)]
+    while stack:
+        directory = stack.pop()
+        try:
+            entries = os.scandir(directory)
+        except OSError:
+            unreadable += 1
+            continue
+        with entries:
+            for entry in entries:
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    unreadable += 1
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                elif st.st_nlink > 1:
+                    key = (st.st_dev, st.st_ino)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                total += st.st_blocks * 512
+    return total, unreadable
+
+
+# The CDI device NVIDIA Container Toolkit generates for all GPUs.
+NVIDIA_CDI_ALL_GPUS = "nvidia.com/gpu=all"
+
+
+def _gpu_device_requests(
+    spec: "ContainerSpec", mode: str = "nvidia"
+) -> list[dict[str, Any]] | None:
+    """Map an explicit Ship GPU opt-in to Docker Engine DeviceRequests.
+
+    ``mode`` is the resolved ``driver.docker.gpu_request``: ``cdi`` asks for
+    the CDI device (what ``docker run --device nvidia.com/gpu=all`` sends),
+    ``nvidia`` for the legacy driver request (``--gpus all``).
+    """
     if spec.runtime_type != "ship" or spec.resources.gpus != "all":
         return None
+    if mode == "cdi":
+        return [{"Driver": "cdi", "DeviceIDs": [NVIDIA_CDI_ALL_GPUS]}]
     return [
         {
             "Driver": "nvidia",
@@ -79,6 +130,12 @@ def _gpu_device_requests(spec: "ContainerSpec") -> list[dict[str, Any]] | None:
 
 class DockerDriver(Driver):
     """Docker driver implementation using aiodocker."""
+
+    # driver.docker.gpu_request; "auto" until _resolve_gpu_request asks the
+    # daemon (an unresolved "auto" requests GPUs the legacy way).
+    _gpu_request: str = "auto"
+    # (monotonic time, {volume name: bytes}) from the last /system/df call.
+    _volume_df_cache: tuple[float, dict[str, int]] | None = None
 
     def __init__(self) -> None:
         settings = get_settings()
@@ -92,6 +149,8 @@ class DockerDriver(Driver):
         docker_cfg = settings.driver.docker
         self._network = docker_cfg.network
         self._connect_mode = docker_cfg.connect_mode
+        # "auto" is resolved against the daemon on the first GPU container.
+        self._gpu_request = docker_cfg.gpu_request
         self._host_address = docker_cfg.host_address
         self._publish_ports = docker_cfg.publish_ports
         self._host_port = docker_cfg.host_port
@@ -156,6 +215,30 @@ class DockerDriver(Driver):
         if self._client is None:
             self._client = aiodocker.Docker(url=self._socket)
         return self._client
+
+    async def _resolve_gpu_request(self) -> str:
+        """Resolve ``gpu_request: auto`` once: CDI if Docker knows the device."""
+        if self._gpu_request != "auto":
+            return self._gpu_request
+        mode = "nvidia"
+        try:
+            client = await self._get_client()
+            info = await client.system.info()
+            devices = info.get("DiscoveredDevices") or []
+            if any(
+                d.get("Source") == "cdi" and d.get("ID") == NVIDIA_CDI_ALL_GPUS for d in devices
+            ):
+                mode = "cdi"
+        except Exception as e:
+            # Not cached: ask again for the next GPU container.
+            self._log.warning("docker.gpu_request.detect_failed", error=str(e))
+            return mode
+        self._log.info("docker.gpu_request.resolved", mode=mode)
+        # Only CDI is kept: a CDI spec missing now (still being generated at
+        # boot or after a driver upgrade) may appear later.
+        if mode == "cdi":
+            self._gpu_request = mode
+        return mode
 
     async def _ensure_image(self, image: str) -> None:
         """Ensure the image is available locally according to the pull policy.
@@ -352,7 +435,10 @@ class DockerDriver(Driver):
             "NanoCpus": nano_cpus,
             "PidsLimit": pids_limit,
         }
-        if device_requests := _gpu_device_requests(primary):
+        gpu_mode = self._gpu_request
+        if primary.resources.gpus == "all":
+            gpu_mode = await self._resolve_gpu_request()
+        if device_requests := _gpu_device_requests(primary, gpu_mode):
             host_config["DeviceRequests"] = device_requests
 
         # Port publishing (needed for host_port mode, and for auto fallback)
@@ -591,6 +677,69 @@ class DockerDriver(Driver):
         except DockerError:
             return False
 
+    # Disk usage
+
+    async def container_disk_usage(self, container_id: str) -> int | None:
+        """Size of the container's writable layer (Docker's SizeRw)."""
+        client = await self._get_client()
+        try:
+            info = await client.containers.container(container_id).show(size="true")
+        except DockerError as e:
+            if e.status == 404:
+                return None
+            raise
+        size = info.get("SizeRw")
+        return int(size) if isinstance(size, int) and size >= 0 else None
+
+    async def volume_disk_usage(self, name: str) -> int | None:
+        """Size of a cargo volume.
+
+        A bind-mounted cargo is measured on disk where Bay sees it: under
+        ``cargo.root_path`` first (Bay in a container mounts the cargo root
+        there, and its own copy of the host path is just the empty directory
+        ``create_volume`` made), else at the host path itself (Bay on the
+        host). A named volume is measured by Docker (``/system/df``).
+        """
+        settings = get_settings()
+        for candidate in (Path(settings.cargo.root_path) / Path(name).name, Path(name)):
+            if candidate.is_absolute() and candidate.is_dir():
+                size, unreadable = await asyncio.to_thread(_tree_bytes, candidate)
+                if unreadable:
+                    self._log.warning(
+                        "docker.volume_disk_usage.unreadable",
+                        path=str(candidate),
+                        unreadable_entries=unreadable,
+                    )
+                return size
+        if "/" in name:
+            return None  # a bind path Bay cannot see
+        sizes = await self._volume_sizes()
+        return sizes.get(name) if sizes is not None else None
+
+    async def _volume_sizes(self) -> dict[str, int] | None:
+        """Sizes of all named volumes from one ``/system/df`` call.
+
+        df walks every volume, so one GC cycle shares a single call (reused for
+        a minute) instead of making one per sandbox.
+        """
+        now = time.monotonic()
+        cached = self._volume_df_cache
+        if cached is not None and now - cached[0] < 60:
+            return cached[1]
+        client = await self._get_client()
+        try:
+            data = await client._query_json("system/df", params={"type": "volume"})
+        except DockerError as e:
+            self._log.warning("docker.volume_disk_usage.failed", error=str(e))
+            return None
+        sizes: dict[str, int] = {}
+        for volume in data.get("Volumes") or []:
+            size = (volume.get("UsageData") or {}).get("Size")
+            if volume.get("Name") and isinstance(size, int) and size >= 0:
+                sizes[volume["Name"]] = size
+        self._volume_df_cache = (now, sizes)
+        return sizes
+
     # Runtime instance discovery (for GC)
 
     async def list_runtime_instances(self, *, labels: dict[str, str]) -> list[RuntimeInstance]:
@@ -828,7 +977,9 @@ class DockerDriver(Driver):
             "PidsLimit": pids_limit,
             "NetworkMode": network_name,
         }
-        if device_requests := _gpu_device_requests(spec):
+        # create_multi resolves gpu_request before building configs; only a CDI
+        # result is kept, anything else leaves "auto", i.e. the legacy request.
+        if device_requests := _gpu_device_requests(spec, self._gpu_request):
             host_config["DeviceRequests"] = device_requests
 
         # Port publishing for Bay -> container access
@@ -926,6 +1077,9 @@ class DockerDriver(Driver):
             and await self._network_exists(self._network)
         ):
             connect_bay_network = True
+
+        if any(spec.resources.gpus == "all" for spec in containers_specs):
+            await self._resolve_gpu_request()
 
         results: list[MultiContainerInfo] = []
 

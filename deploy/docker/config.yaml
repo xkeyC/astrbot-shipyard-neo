@@ -28,6 +28,9 @@ driver:
 
   docker:
     socket: "unix:///var/run/docker.sock"
+    # GPU request for `gpus: all`: auto (CDI if Docker has nvidia.com/gpu=all,
+    # else --gpus style), cdi (NixOS hosts), nvidia (needs the nvidia runtime)
+    gpu_request: auto
 
     # Bay in container, Ship/Gull in container — use container network direct connect
     connect_mode: container_network
@@ -42,7 +45,7 @@ driver:
 
 cargo:
   root_path: "/var/lib/bay/cargos"
-  default_size_limit_mb: 1024
+  default_size_limit_mb: 20480
   mount_path: "/workspace"
 
 security:
@@ -79,86 +82,30 @@ warm_pool:
   run_on_startup: true
 
 profiles:
-  # ── Standard Python sandbox ────────────────────────
-  - id: python-default
-    description: "Standard Python sandbox with filesystem and shell access"
-    image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
-    runtime_type: ship
-    runtime_port: 8123
-    resources:
-      cpus: 1.0
-      memory: "1g"
-    capabilities:
-      - filesystem  # includes upload/download
-      - shell
-      - python
-    idle_timeout: 43200  # 12 hours
-    warm_pool_size: 1   # Keep 1 pre-warmed instance ready
-    # Environment variables injected into the runtime container (available in Python and Shell)
-    # Example: env: { TZ: "Asia/Shanghai", LANG: "en_US.UTF-8", CUSTOM_VAR: "value" }
-    env: {}
-    # Optional profile-level proxy override
-    # proxy:
-    #   enabled: false
-
-  # ── Data Science sandbox (more resources) ──────────
-  - id: python-data
-    description: "Data science sandbox with extra CPU and memory"
-    image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
-    runtime_type: ship
-    runtime_port: 8123
-    resources:
-      cpus: 2.0
-      memory: "4g"
-    capabilities:
-      - filesystem  # includes upload/download
-      - shell
-      - python
-    idle_timeout: 43200
-    warm_pool_size: 1
-    env: {}
-
-  # ── NVIDIA GPU Python sandbox (explicit opt-in) ─────
+  # ── NVIDIA GPU Python sandbox (the only sandbox kind) ──
+  # Sandbox ceiling: 4 CPUs, 8 GiB memory, 20 GiB disk. The disk budget covers
+  # the workspace plus what the container writes outside it; the disk_usage GC
+  # task warns at gc.disk_usage.warn_ratio and recycles the container when full.
   - id: python-gpu
     description: "Python sandbox with access to all NVIDIA GPUs"
     image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
     runtime_type: ship
     runtime_port: 8123
     resources:
-      cpus: 2.0
-      memory: "4g"
+      cpus: 4.0
+      memory: "8g"
+      disk: "20g"
       gpus: all
       # Agent shell sessions cost a tmux pane, a shell and the
       # command itself, so this profile hosts many more than a person would.
       pids: 1024
     capabilities:
-      - filesystem
+      - filesystem  # includes upload/download
       - shell
       - python
-    idle_timeout: 43200
-    warm_pool_size: 0  # Do not reserve a GPU until this profile is requested
+    idle_timeout: 43200  # 12 hours
+    warm_pool_size: 0  # Do not hold a GPU sandbox until one is requested
     env: {}
-
-  # ── Browser + Python (shared browser pool) ──────────
-  - id: browser-python
-    description: "Browser automation with Python backend (shared Chromium)"
-    browser: shared  # routes through gull-service, not per-sandbox gull
-    containers:
-      - name: ship
-        image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
-        runtime_type: ship
-        runtime_port: 8123
-        resources:
-          cpus: 1.0
-          memory: "1g"
-        capabilities:
-          - python
-          - shell
-          - filesystem
-          - browser
-        env: {}
-    idle_timeout: 43200
-    warm_pool_size: 1
 
 gc:
   # Enable automatic GC for production
@@ -179,3 +126,8 @@ gc:
     # Enable in production to clean up leaked containers.
     # Safe as long as instance_id is unique per Bay instance.
     enabled: true
+  disk_usage:
+    # Profiles with resources.disk: measure every cycle, warn the agent at
+    # warn_ratio (GET /v1/sandboxes/{id}/disk), recycle the container when full.
+    enabled: true
+    warn_ratio: 0.7

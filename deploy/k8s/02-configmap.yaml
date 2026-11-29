@@ -38,7 +38,7 @@ data:
 
     cargo:
       root_path: "/var/lib/bay/cargos"
-      default_size_limit_mb: 1024
+      default_size_limit_mb: 20480
       mount_path: "/workspace"
 
     security:
@@ -54,57 +54,30 @@ data:
       endpoint: "http://gull-service.bay.svc.cluster.local:8115"
 
     profiles:
-      # ── Standard Python sandbox ────────────────────────
-      - id: python-default
-        description: "Standard Python sandbox with filesystem and shell access"
+      # ── NVIDIA GPU Python sandbox (the only sandbox kind) ──
+      # Sandbox ceiling: 4 CPUs, 8 GiB memory, 20 GiB disk. The disk budget covers
+      # the workspace plus what the container writes outside it; the disk_usage GC
+      # task warns at gc.disk_usage.warn_ratio and recycles the container when full.
+      - id: python-gpu
+        description: "Python sandbox with access to all NVIDIA GPUs"
         image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
         runtime_type: ship
         runtime_port: 8123
         resources:
-          cpus: 1.0
-          memory: "1g"
+          cpus: 4.0
+          memory: "8g"
+          disk: "20g"
+          gpus: all  # Docker driver only
+          # Agent shell sessions cost a tmux pane, a shell and the
+          # command itself, so this profile hosts many more than a person would.
+          pids: 1024
         capabilities:
-          - filesystem
+          - filesystem  # includes upload/download
           - shell
           - python
-        idle_timeout: 43200
+        idle_timeout: 43200  # 12 hours
+        warm_pool_size: 0  # Do not hold a GPU sandbox until one is requested
         env: {}
-
-      # ── Data Science sandbox (more resources) ──────────
-      - id: python-data
-        description: "Data science sandbox with extra CPU and memory"
-        image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
-        runtime_type: ship
-        runtime_port: 8123
-        resources:
-          cpus: 2.0
-          memory: "4g"
-        capabilities:
-          - filesystem
-          - shell
-          - python
-        idle_timeout: 43200
-        env: {}
-
-      # ── Browser + Python (shared browser pool) ──────────
-      - id: browser-python
-        description: "Browser automation with Python backend (shared Chromium)"
-        browser: shared  # routes through gull-service, not per-sandbox gull
-        containers:
-          - name: ship
-            image: "ghcr.io/astrbotdevs/shipyard-neo-ship:latest"
-            runtime_type: ship
-            runtime_port: 8123
-            resources:
-              cpus: 1.0
-              memory: "1g"
-            capabilities:
-              - python
-              - shell
-              - filesystem
-              - browser
-            env: {}
-        idle_timeout: 43200
 
     gc:
       enabled: true
@@ -119,3 +92,8 @@ data:
         enabled: true
       orphan_container:
         enabled: true
+      disk_usage:
+        # Profiles with resources.disk: measure every cycle, warn the agent at
+        # warn_ratio (GET /v1/sandboxes/{id}/disk), recycle the container when full.
+        enabled: true
+        warn_ratio: 0.7

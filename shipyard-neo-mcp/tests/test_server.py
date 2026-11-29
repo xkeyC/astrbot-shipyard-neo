@@ -394,7 +394,7 @@ class FakeClient:
         return SimpleNamespace(
             items=[
                 SimpleNamespace(
-                    id="python-default",
+                    id="python-gpu",
                     description="Default Python sandbox",
                     capabilities=["python", "shell", "filesystem"],
                     idle_timeout=300,
@@ -1086,7 +1086,7 @@ async def test_list_profiles_formats_output():
     assert len(response) == 1
     text = response[0].text
     assert "Available Profiles" in text
-    assert "python-default" in text
+    assert "python-gpu" in text
     assert "browser-default" in text
     assert "browser" in text
     assert "idle_timeout=" in text

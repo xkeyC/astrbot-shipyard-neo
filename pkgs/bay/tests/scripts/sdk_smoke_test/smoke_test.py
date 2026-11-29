@@ -44,7 +44,7 @@ async def test_sandbox_lifecycle(client: BayClient) -> str:
     # 1. Create sandbox
     print("\n[1] Creating sandbox...")
     sandbox = await client.create_sandbox(
-        profile="python-default",
+        profile="python-gpu",
         ttl=300,
     )
     print(f"  ✓ Created sandbox: {sandbox.id}")
@@ -281,7 +281,7 @@ async def test_cargo_manager(client: BayClient):
     # 4. Create sandbox with external cargo
     print("\n[4] Creating sandbox with external cargo...")
     sandbox = await client.create_sandbox(
-        profile="python-default",
+        profile="python-gpu",
         cargo_id=cargo.id,
         ttl=60,
     )
@@ -301,7 +301,7 @@ async def test_cargo_manager(client: BayClient):
     # 7. Create new sandbox with same cargo
     print("\n[7] Creating new sandbox with same cargo...")
     sandbox2 = await client.create_sandbox(
-        profile="python-default",
+        profile="python-gpu",
         cargo_id=cargo.id,
         ttl=60,
     )
@@ -334,7 +334,7 @@ async def test_idempotency(client: BayClient) -> str:
     # 1. Create with idempotency key
     print("\n[1] Creating sandbox with idempotency key...")
     sandbox1 = await client.create_sandbox(
-        profile="python-default",
+        profile="python-gpu",
         ttl=60,
         idempotency_key=idempotency_key,
     )
@@ -343,7 +343,7 @@ async def test_idempotency(client: BayClient) -> str:
     # 2. Retry with same key should return same sandbox
     print("\n[2] Retrying with same idempotency key...")
     sandbox2 = await client.create_sandbox(
-        profile="python-default",
+        profile="python-gpu",
         ttl=60,
         idempotency_key=idempotency_key,
     )
@@ -394,11 +394,11 @@ async def test_list_profiles(client: BayClient):
             f"idle_timeout={p.idle_timeout}s, resources={p.resources}"
         )
 
-    # Verify python-default profile exists
-    print("\n[2] Verifying python-default profile...")
+    # Verify python-gpu profile exists
+    print("\n[2] Verifying python-gpu profile...")
     names = [p.id for p in profiles.items]
-    assert "python-default" in names, "python-default profile should exist"
-    print("  ✓ python-default profile found")
+    assert "python-gpu" in names, "python-gpu profile should exist"
+    print("  ✓ python-gpu profile found")
 
     return profiles
 

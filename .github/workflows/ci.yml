@@ -177,7 +177,8 @@ jobs:
               publish_ports: true
 
           profiles:
-            - id: python-default
+            # CI runners have no GPU: same id as the default profile, no gpus.
+            - id: python-gpu
               image: ship:latest
               runtime_type: ship
               runtime_port: 8123

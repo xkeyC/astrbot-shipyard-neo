@@ -16,7 +16,7 @@ def get_tool_definitions() -> list[Tool]:
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Runtime profile (e.g., 'python-default'). Defaults to 'python-default'.",
+                        "description": "Runtime profile (e.g., 'python-gpu'). Defaults to 'python-gpu'.",
                     },
                     "ttl": {
                         "type": "integer",

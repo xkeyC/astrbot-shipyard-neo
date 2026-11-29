@@ -116,33 +116,37 @@ class TestLegacyProfileNormalization:
         assert config.idle_timeout == 3600
 
 
-def test_shipped_docker_profiles_require_explicit_gpu_opt_in():
-    """Production defaults stay CPU-only; only python-gpu requests NVIDIA GPUs."""
-    config_path = (
-        Path(__file__).resolve().parents[5] / "deploy" / "docker" / "config.yaml"
-    )
+def test_shipped_docker_config_has_only_the_gpu_profile():
+    """The shipped config offers one sandbox kind: python-gpu, 4C/8G/20G + GPUs."""
+    config_path = Path(__file__).resolve().parents[5] / "deploy" / "docker" / "config.yaml"
     settings = Settings(**yaml.safe_load(config_path.read_text(encoding="utf-8")))
-    profiles = {profile.id: profile for profile in settings.profiles}
 
-    for profile_id in ("python-default", "python-data", "browser-python"):
-        assert all(
-            container.resources.gpus is None
-            for container in profiles[profile_id].get_containers()
-        )
+    assert [profile.id for profile in settings.profiles] == ["python-gpu"]
+    profile = settings.profiles[0]
+    containers = profile.get_containers()
+    assert len(containers) == 1
+    resources = containers[0].resources
+    assert containers[0].runtime_type == "ship"
+    assert resources.gpus == "all"
+    assert resources.cpus == 4.0
+    assert resources.memory == "8g"
+    assert resources.disk_bytes == 20 * 1024**3
+    assert profile.warm_pool_size == 0
+    assert settings.gc.disk_usage.enabled
+    assert settings.gc.disk_usage.warn_ratio == 0.7
 
-    gpu_containers = profiles["python-gpu"].get_containers()
-    assert len(gpu_containers) == 1
-    assert gpu_containers[0].runtime_type == "ship"
-    assert gpu_containers[0].resources.gpus == "all"
-    assert profiles["python-gpu"].warm_pool_size == 0
 
-    gpu_enabled = {
-        (profile.id, container.name, container.runtime_type)
-        for profile in settings.profiles
-        for container in profile.get_containers()
-        if container.resources.gpus == "all"
-    }
-    assert gpu_enabled == {("python-gpu", "primary", "ship")}
+def test_builtin_default_profile_is_python_gpu():
+    """Without a config file Bay offers the same single profile."""
+    profiles = Settings().profiles
+    assert [profile.id for profile in profiles] == ["python-gpu"]
+    resources = profiles[0].get_containers()[0].resources
+    assert (resources.cpus, resources.memory, resources.disk, resources.gpus) == (
+        4.0,
+        "8g",
+        "20g",
+        "all",
+    )
 
 
 class TestDefaultProfileNormalization:

@@ -10,6 +10,7 @@ from app.db.session import get_async_session
 from app.services.gc.base import GCTask
 from app.services.gc.scheduler import GCScheduler
 from app.services.gc.tasks import (
+    DiskUsageGC,
     ExpiredSandboxGC,
     IdleSessionGC,
     OrphanCargoGC,
@@ -51,6 +52,9 @@ def _create_gc_tasks_factory():
 
             if gc_config.orphan_container.enabled:
                 tasks.append(OrphanContainerGC(driver, db_session, gc_config))
+
+            if gc_config.disk_usage.enabled:
+                tasks.append(DiskUsageGC(driver, db_session, gc_config.disk_usage))
 
             return tasks
 
@@ -101,6 +105,9 @@ class SessionPerCycleGCScheduler(GCScheduler):
                 if gc_config.orphan_container.enabled:
                     tasks.append(OrphanContainerGC(self._driver, db_session, gc_config))
 
+                if gc_config.disk_usage.enabled:
+                    tasks.append(DiskUsageGC(self._driver, db_session, gc_config.disk_usage))
+
                 # Execute tasks
                 for task in tasks:
                     result = await self._run_task(task)
@@ -142,6 +149,7 @@ async def init_gc_scheduler() -> GCScheduler | None:
             "expired_sandbox": gc_config.expired_sandbox.enabled,
             "orphan_cargo": gc_config.orphan_cargo.enabled,
             "orphan_container": gc_config.orphan_container.enabled,
+            "disk_usage": gc_config.disk_usage.enabled,
         },
     )
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from typing import Literal
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Header, Query, Request
@@ -23,6 +24,7 @@ from app.managers.sandbox import SandboxManager
 from app.models.sandbox import Sandbox, SandboxStatus
 from app.models.session import Session
 from app.router.capability.adapter_pool import default_adapter_pool
+from app.services import disk_usage
 from app.utils.datetime import utcnow
 
 router = APIRouter()
@@ -38,7 +40,7 @@ _CONTAINER_QUERY_TIMEOUT = 2.0
 class CreateSandboxRequest(BaseModel):
     """Request to create a sandbox."""
 
-    profile: str = "python-default"
+    profile: str = "python-gpu"
     cargo_id: str | None = None
     ttl: int | None = None  # seconds, null/0 = no expiry
 
@@ -547,6 +549,57 @@ async def extend_ttl(
         )
 
     return response
+
+
+class DiskUsageResponse(BaseModel):
+    """Latest disk measurement of a sandbox against its profile's disk budget.
+
+    ``state`` is ``unmeasured`` when the profile has no ``resources.disk`` or
+    no GC cycle has measured the sandbox yet (it is measured only while it has
+    running containers). ``warning`` and ``reclaim_notice`` are written for the
+    agent; a client shows them on the agent's next use of the sandbox, keyed
+    by ``measured_at`` and ``last_reclaimed_at`` so each is shown once.
+    """
+
+    sandbox_id: str
+    state: Literal["unmeasured", "ok", "warning"]
+    limit_bytes: int | None = None
+    used_bytes: int | None = None
+    workspace_bytes: int | None = None
+    container_bytes: int | None = None
+    ratio: float | None = None
+    warn_ratio: float | None = None
+    measured_at: datetime | None = None
+    warning: str | None = None
+    last_reclaimed_at: datetime | None = None
+    reclaim_notice: str | None = None
+
+
+@router.get("/{sandbox_id}/disk", response_model=DiskUsageResponse)
+async def get_disk_usage(
+    sandbox_id: str,
+    sandbox_mgr: SandboxManagerDep,
+    owner: AuthDep,
+) -> DiskUsageResponse:
+    """Disk usage of the sandbox as of the last GC cycle (no measuring here)."""
+    sandbox = await sandbox_mgr.get(sandbox_id, owner)
+    report = disk_usage.get_report(sandbox.id)
+    if report is None:
+        return DiskUsageResponse(sandbox_id=sandbox.id, state="unmeasured")
+    return DiskUsageResponse(
+        sandbox_id=sandbox.id,
+        state=report.state,
+        limit_bytes=report.limit_bytes,
+        used_bytes=report.used_bytes,
+        workspace_bytes=report.workspace_bytes,
+        container_bytes=report.container_bytes,
+        ratio=round(report.ratio, 4),
+        warn_ratio=report.warn_ratio,
+        measured_at=report.measured_at,
+        warning=report.warning(),
+        last_reclaimed_at=report.last_reclaimed_at,
+        reclaim_notice=report.reclaim_notice(),
+    )
 
 
 @router.post("/{sandbox_id}/keepalive", status_code=200)

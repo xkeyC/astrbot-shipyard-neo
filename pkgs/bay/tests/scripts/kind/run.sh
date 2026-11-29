@@ -366,7 +366,7 @@ data:
       allow_anonymous: false
 
     profiles:
-      - id: python-default
+      - id: python-gpu
         image: "ship:latest"
         runtime_type: ship
         runtime_port: 8123

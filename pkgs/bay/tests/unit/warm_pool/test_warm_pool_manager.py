@@ -60,13 +60,13 @@ class TestCreateWarmSandbox:
     async def test_create_warm_sandbox_basic(self, sandbox_mgr, db_session):
         """Should create a sandbox with warm pool metadata."""
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
             warm_rotate_ttl=3600,
         )
 
         assert sandbox.is_warm_pool is True
         assert sandbox.warm_state is None  # Not yet available
-        assert sandbox.warm_source_profile_id == "python-default"
+        assert sandbox.warm_source_profile_id == "python-gpu"
         assert sandbox.owner == "warm-pool"
         assert sandbox.expires_at is None  # Warm pool instances don't expire via TTL
         assert sandbox.cargo_id is not None
@@ -75,7 +75,7 @@ class TestCreateWarmSandbox:
     async def test_create_warm_sandbox_custom_owner(self, sandbox_mgr):
         """Should support custom owner scope."""
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
             owner="custom-owner",
         )
 
@@ -89,7 +89,7 @@ class TestMarkWarmAvailable:
     async def test_mark_available_after_warmup(self, sandbox_mgr, db_session):
         """After warmup, sandbox should be marked available with deterministic rotation time."""
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
             warm_rotate_ttl=1800,
         )
 
@@ -114,14 +114,14 @@ class TestClaimWarmSandbox:
         """Should successfully claim an available warm sandbox."""
         # Create and mark available
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
         await sandbox_mgr.mark_warm_available(sandbox.id, warm_rotate_ttl=1800)
 
         # Claim
         claimed = await sandbox_mgr.claim_warm_sandbox(
             owner="user-1",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=300,
         )
 
@@ -138,7 +138,7 @@ class TestClaimWarmSandbox:
         """Should return None when no warm sandbox available."""
         claimed = await sandbox_mgr.claim_warm_sandbox(
             owner="user-1",
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
 
         assert claimed is None
@@ -147,7 +147,7 @@ class TestClaimWarmSandbox:
     async def test_claim_wrong_profile(self, sandbox_mgr):
         """Should return None when profile doesn't match."""
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
@@ -162,14 +162,14 @@ class TestClaimWarmSandbox:
     async def test_claim_retiring_not_claimable(self, sandbox_mgr, db_session):
         """Retiring sandbox should not be claimable."""
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
         await sandbox_mgr.mark_warm_available(sandbox.id)
         await sandbox_mgr.mark_warm_retiring(sandbox.id)
 
         claimed = await sandbox_mgr.claim_warm_sandbox(
             owner="user-1",
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
 
         assert claimed is None
@@ -178,13 +178,13 @@ class TestClaimWarmSandbox:
     async def test_claim_with_no_ttl(self, sandbox_mgr):
         """Claimed sandbox with no TTL should have expires_at=None."""
         sandbox = await sandbox_mgr.create_warm_sandbox(
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
         claimed = await sandbox_mgr.claim_warm_sandbox(
             owner="user-1",
-            profile_id="python-default",
+            profile_id="python-gpu",
             ttl=None,
         )
 
@@ -195,8 +195,8 @@ class TestClaimWarmSandbox:
     async def test_claim_picks_oldest_ready(self, sandbox_mgr, db_session):
         """Should prefer the oldest warm_ready_at sandbox."""
         # Create two warm sandboxes
-        sb1 = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
-        sb2 = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        sb1 = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
+        sb2 = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
 
         base = utcnow()
         with patch(
@@ -209,7 +209,7 @@ class TestClaimWarmSandbox:
         # Claim should pick sb1 (oldest)
         claimed = await sandbox_mgr.claim_warm_sandbox(
             owner="user-1",
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
 
         assert claimed is not None
@@ -222,7 +222,7 @@ class TestMarkWarmRetiring:
     @pytest.mark.asyncio
     async def test_mark_retiring(self, sandbox_mgr, db_session):
         """Should mark available sandbox as retiring."""
-        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
         await sandbox_mgr.mark_warm_retiring(sandbox.id)
@@ -234,13 +234,13 @@ class TestMarkWarmRetiring:
     @pytest.mark.asyncio
     async def test_mark_retiring_already_claimed_noop(self, sandbox_mgr, db_session):
         """Should be a no-op if sandbox is already claimed."""
-        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
         # Claim it
         await sandbox_mgr.claim_warm_sandbox(
             owner="user-1",
-            profile_id="python-default",
+            profile_id="python-gpu",
         )
 
         # Try to retire (should be no-op since it's claimed and no longer warm_pool)
@@ -259,10 +259,10 @@ class TestListExcludesWarmPool:
     async def test_list_excludes_warm_sandboxes(self, sandbox_mgr, db_session):
         """Warm pool sandboxes should not appear in user list."""
         # Create a normal sandbox
-        normal = await sandbox_mgr.create(owner="user-1", profile_id="python-default")
+        normal = await sandbox_mgr.create(owner="user-1", profile_id="python-gpu")
 
         # Create a warm sandbox
-        warm = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        warm = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
         await sandbox_mgr.mark_warm_available(warm.id)
 
         # List for the warm-pool owner
@@ -296,13 +296,13 @@ class TestWarmPoolSchedulerReconcile:
         monkeypatch,
     ):
         sandbox_mgr = SandboxManager(driver=driver, db_session=db_session)
-        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
         session = Session(
             id="sess-warm-missing",
             sandbox_id=sandbox.id,
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="missing-container",
             endpoint="http://dead-runtime",
             observed_state=SessionStatus.RUNNING,
@@ -339,7 +339,7 @@ class TestWarmPoolSchedulerReconcile:
         )
         monkeypatch.setattr("app.api.dependencies.get_driver", lambda: driver)
 
-        reconciled = await scheduler._reconcile_profile_runtime_state("python-default")
+        reconciled = await scheduler._reconcile_profile_runtime_state("python-gpu")
         assert reconciled == 1
         assert queue.enqueued == [(sandbox.id, sandbox.owner)]
 
@@ -364,13 +364,13 @@ class TestWarmPoolSchedulerReconcile:
         monkeypatch,
     ):
         sandbox_mgr = SandboxManager(driver=driver, db_session=db_session)
-        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
         session = Session(
             id="sess-warm-multi",
             sandbox_id=sandbox.id,
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="primary-container",
             endpoint="http://alive-runtime",
             observed_state=SessionStatus.RUNNING,
@@ -430,7 +430,7 @@ class TestWarmPoolSchedulerReconcile:
         )
         monkeypatch.setattr("app.api.dependencies.get_driver", lambda: driver)
 
-        reconciled = await scheduler._reconcile_profile_runtime_state("python-default")
+        reconciled = await scheduler._reconcile_profile_runtime_state("python-gpu")
         assert reconciled == 0
         assert queue.enqueued == []
 
@@ -447,13 +447,13 @@ class TestWarmPoolSchedulerReconcile:
         monkeypatch,
     ):
         sandbox_mgr = SandboxManager(driver=driver, db_session=db_session)
-        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-default")
+        sandbox = await sandbox_mgr.create_warm_sandbox(profile_id="python-gpu")
         await sandbox_mgr.mark_warm_available(sandbox.id)
 
         session = Session(
             id="sess-warm-single",
             sandbox_id=sandbox.id,
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="live-container",
             endpoint="http://live-runtime",
             observed_state=SessionStatus.RUNNING,
@@ -491,7 +491,7 @@ class TestWarmPoolSchedulerReconcile:
         )
         monkeypatch.setattr("app.api.dependencies.get_driver", lambda: driver)
 
-        reconciled = await scheduler._reconcile_profile_runtime_state("python-default")
+        reconciled = await scheduler._reconcile_profile_runtime_state("python-gpu")
         assert reconciled == 0
         assert queue.enqueued == []
 

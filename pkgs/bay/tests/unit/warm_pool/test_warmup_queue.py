@@ -205,7 +205,7 @@ class TestWarmupQueueRecovery:
         sandbox = Sandbox(
             id="sandbox-1",
             owner="warm-pool",
-            profile_id="python-default",
+            profile_id="python-gpu",
             cargo_id=cargo.id,
             is_warm_pool=True,
             warm_state=None,
@@ -213,7 +213,7 @@ class TestWarmupQueueRecovery:
         session = Session(
             id="sess-1",
             sandbox_id=sandbox.id,
-            profile_id="python-default",
+            profile_id="python-gpu",
             container_id="missing-container",
             endpoint="http://dead-runtime",
             observed_state=SessionStatus.RUNNING,

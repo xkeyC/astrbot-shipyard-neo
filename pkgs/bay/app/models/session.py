@@ -70,7 +70,7 @@ class Session(SQLModel, table=True):
 
     # Runtime info
     runtime_type: str = Field(default="ship")  # ship | browser | gpu (future)
-    profile_id: str = Field(default="python-default")
+    profile_id: str = Field(default="python-gpu")
 
     # Phase 1 compatible: Primary container info
     container_id: Optional[str] = Field(default=None)

@@ -22,14 +22,8 @@ clean:
 
 # 构建期镜像源（Dockerfile 里全部可选，不传就走官方源）。`make build MIRROR_ARGS=` 用官方源。
 MIRROR_ARGS ?= \
-	--build-arg PACMAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/archlinux \
-	--build-arg PYPI_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
-	--build-arg CONDA_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud \
-	--build-arg MINIFORGE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/github-release/conda-forge/miniforge/LatestRelease \
-	--build-arg RUSTUP_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/rustup \
-	--build-arg PLAYWRIGHT_MIRROR=https://registry.npmmirror.com/-/binary/playwright \
-	--build-arg PYTHON_MIRROR=https://registry.npmmirror.com/-/binary/python-build-standalone \
-	--build-arg NIXPKGS_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/nix-channels/nixpkgs-unstable/nixexprs.tar.xz
+	--build-arg "NIX_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://mirror.sjtu.edu.cn/nix-channels/store" \
+	--build-arg PYPI_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple
 
 # 构建Docker镜像
 build:

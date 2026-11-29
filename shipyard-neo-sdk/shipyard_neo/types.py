@@ -188,6 +188,29 @@ class RuntimeContainerInfo(BaseModel):
     healthy: bool | None = None  # Health status (None = not checked)
 
 
+class DiskUsageInfo(BaseModel):
+    """A sandbox's disk usage against its profile's disk budget.
+
+    Measured by Bay's GC every cycle while the sandbox has running containers.
+    ``warning`` (usage at or over ``warn_ratio``) and ``reclaim_notice`` (the
+    container was recycled because the budget was used up) are written for
+    the agent: show each once, keyed by ``measured_at`` / ``last_reclaimed_at``.
+    """
+
+    sandbox_id: str
+    state: str  # unmeasured | ok | warning
+    limit_bytes: int | None = None
+    used_bytes: int | None = None
+    workspace_bytes: int | None = None
+    container_bytes: int | None = None
+    ratio: float | None = None
+    warn_ratio: float | None = None
+    measured_at: datetime | None = None
+    warning: str | None = None
+    last_reclaimed_at: datetime | None = None
+    reclaim_notice: str | None = None
+
+
 class ContainerInfo(BaseModel):
     """Container information within a profile."""
 
@@ -391,7 +414,7 @@ class SkillPayloadInfo(BaseModel):
 class _CreateSandboxRequest(BaseModel):
     """Internal: Create sandbox request body."""
 
-    profile: str = "python-default"
+    profile: str = "python-gpu"
     cargo_id: str | None = None
     ttl: int | None = None
 

@@ -67,7 +67,7 @@ async def run_mega_workflow():
             print("\n[Step 1] Creating sandbox with idempotency key...")
             create_key = f"{idempotency_prefix}-create"
             sandbox = await client.create_sandbox(
-                profile="python-default",
+                profile="python-gpu",
                 ttl=600,
                 idempotency_key=create_key,
             )
@@ -78,7 +78,7 @@ async def run_mega_workflow():
             # Step 2: Idempotent retry - should return same sandbox_id
             print("\n[Step 2] Idempotent retry with same key...")
             sandbox2 = await client.create_sandbox(
-                profile="python-default",
+                profile="python-gpu",
                 ttl=600,
                 idempotency_key=create_key,
             )

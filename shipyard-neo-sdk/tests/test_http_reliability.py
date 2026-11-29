@@ -12,7 +12,7 @@ def _sandbox_payload() -> dict[str, object]:
     return {
         "id": "sbx_123",
         "status": "ready",
-        "profile": "python-default",
+        "profile": "python-gpu",
         "cargo_id": "cargo_456",
         "capabilities": ["python", "shell", "filesystem"],
         "created_at": "2026-02-06T00:00:00Z",

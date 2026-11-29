@@ -33,6 +33,7 @@ from shipyard_neo.types import (
     CargoInfo,
     CargoList,
     ContainerInfo,
+    DiskUsageInfo,
     ExecutionHistoryEntry,
     ExecutionHistoryList,
     FileInfo,
@@ -57,6 +58,7 @@ from shipyard_neo.types import (
 )
 
 __all__ = [
+    "DiskUsageInfo",
     # Client
     "BayClient",
     "SkillManager",

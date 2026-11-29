@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 BAY_BASE_URL = f"http://127.0.0.1:{os.environ.get('E2E_BAY_PORT', '8001')}"
 E2E_API_KEY = os.environ.get("E2E_API_KEY", "e2e-test-api-key")
 AUTH_HEADERS = {"Authorization": f"Bearer {E2E_API_KEY}"}
-DEFAULT_PROFILE = "python-default"
+DEFAULT_PROFILE = "python-gpu"
 
 # Driver type detection: 'docker' (default) or 'k8s'
 E2E_DRIVER_TYPE = os.environ.get("E2E_DRIVER_TYPE", "docker")

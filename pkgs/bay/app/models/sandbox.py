@@ -47,7 +47,7 @@ class Sandbox(SQLModel, table=True):
     owner: str = Field(index=True)
 
     # Profile (runtime specification)
-    profile_id: str = Field(default="python-default")
+    profile_id: str = Field(default="python-gpu")
 
     # Cargo relationship
     # Note: cargo_id can become NULL after sandbox is soft-deleted and

@@ -16,7 +16,7 @@ from app.models.sandbox import Sandbox
 @pytest.mark.asyncio
 async def test_create_sandbox_schedules_background_warmup_when_created():
     """Fresh create should enqueue exactly one warmup background task."""
-    request = CreateSandboxRequest(profile="python-default", ttl=300)
+    request = CreateSandboxRequest(profile="python-gpu", ttl=300)
     background_tasks = BackgroundTasks()
 
     sandbox_mgr = AsyncMock()
@@ -25,7 +25,7 @@ async def test_create_sandbox_schedules_background_warmup_when_created():
     sandbox_mgr.create.return_value = Sandbox(
         id="sandbox-abc123",
         owner="user-1",
-        profile_id="python-default",
+        profile_id="python-gpu",
         cargo_id="cargo-1",
     )
 
@@ -56,7 +56,7 @@ async def test_create_sandbox_schedules_background_warmup_when_created():
 @pytest.mark.asyncio
 async def test_create_sandbox_idempotency_cache_does_not_enqueue_warmup():
     """Idempotency cache hit should return cached JSONResponse without warmup task."""
-    request = CreateSandboxRequest(profile="python-default", ttl=300)
+    request = CreateSandboxRequest(profile="python-gpu", ttl=300)
     background_tasks = BackgroundTasks()
 
     sandbox_mgr = AsyncMock()
@@ -84,7 +84,7 @@ async def test_create_sandbox_idempotency_cache_does_not_enqueue_warmup():
 @pytest.mark.asyncio
 async def test_create_sandbox_with_idempotency_save_and_enqueue_warmup():
     """Non-cached idempotent create should save key and enqueue warmup task."""
-    request = CreateSandboxRequest(profile="python-default", ttl=600)
+    request = CreateSandboxRequest(profile="python-gpu", ttl=600)
     background_tasks = BackgroundTasks()
 
     sandbox_mgr = AsyncMock()
@@ -93,7 +93,7 @@ async def test_create_sandbox_with_idempotency_save_and_enqueue_warmup():
     sandbox_mgr.create.return_value = Sandbox(
         id="sandbox-new-idem",
         owner="user-1",
-        profile_id="python-default",
+        profile_id="python-gpu",
         cargo_id="cargo-2",
     )
 

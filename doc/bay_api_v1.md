@@ -138,7 +138,7 @@ POST /v1/sandboxes
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `profile` | string | `"python-default"` | Profile ID，决定运行时能力和资源 |
+| `profile` | string | `"python-gpu"` | Profile ID，决定运行时能力和资源 |
 | `cargo_id` | string \| null | null | 关联已有 Cargo；null 则自动创建（且仅此场景尝试 warm claim） |
 | `ttl` | int \| null | null | 生存时间（秒），null/0 表示永不过期 |
 
@@ -154,7 +154,7 @@ POST /v1/sandboxes
 {
   "id": "sbx_abc123",
   "status": "idle",
-  "profile": "python-default",
+  "profile": "python-gpu",
   "cargo_id": "crg_xyz789",
   "capabilities": ["python", "shell", "filesystem"],
   "created_at": "2025-01-01T00:00:00Z",
@@ -298,6 +298,38 @@ POST /v1/sandboxes/{sandbox_id}/keepalive
 ```json
 { "status": "ok" }
 ```
+
+### 1.5.1 磁盘用量
+
+```
+GET /v1/sandboxes/{sandbox_id}/disk
+```
+
+返回 GC 的 `disk_usage` 任务最近一次测量的结果（本请求不测量）。只对 profile 设置了
+`resources.disk` 且有运行中容器的沙箱测量；用量 = workspace（cargo）+ 容器可写层。
+
+```json
+{
+  "sandbox_id": "sbx_123",
+  "state": "warning",
+  "limit_bytes": 21474836480,
+  "used_bytes": 16106127360,
+  "workspace_bytes": 10737418240,
+  "container_bytes": 5368709120,
+  "ratio": 0.75,
+  "warn_ratio": 0.7,
+  "measured_at": "2026-11-29T10:00:00Z",
+  "warning": "Sandbox disk usage is 15.0 GiB of 20.0 GiB (75%): ...",
+  "last_reclaimed_at": null,
+  "reclaim_notice": null
+}
+```
+
+- `state`：`unmeasured`（没有磁盘预算或还没测过）、`ok`、`warning`（≥ `warn_ratio`）
+- `warning`、`reclaim_notice` 是写给 agent 的文字；用满时 Bay 销毁该沙箱的容器（workspace
+  保留），`last_reclaimed_at` 记下时间。客户端按 `measured_at` / `last_reclaimed_at` 去重，
+  在 agent 下次使用沙箱时以独立消息转告
+- 测量结果只在 Bay 进程内存里，重启后下一轮 GC 重新测
 
 ### 1.6 停止沙箱
 
@@ -1086,7 +1118,7 @@ GET /v1/profiles
 {
   "items": [
     {
-      "id": "python-default",
+      "id": "python-gpu",
       "image": "shipyard/ship:latest",
       "resources": { "cpus": 1.0, "memory": "1g" },
       "capabilities": ["python", "shell", "filesystem"],

@@ -41,7 +41,7 @@ async def main():
         endpoint_url="http://localhost:8000",
         access_token="your-token",
     ) as client:
-        sandbox = await client.create_sandbox(profile="python-default", ttl=600)
+        sandbox = await client.create_sandbox(profile="python-gpu", ttl=600)
 
         py = await sandbox.python.exec(
             "print('hello')",
@@ -194,7 +194,7 @@ blob = await sandbox.filesystem.download("bin/model.bin")
 cargo = await client.cargos.create(size_limit_mb=1024)
 
 sandbox = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     cargo_id=cargo.id,  # attach external cargo
     ttl=600,
 )
@@ -202,7 +202,7 @@ sandbox = await client.create_sandbox(
 await sandbox.filesystem.write_file("state.txt", "persist-me")
 await sandbox.delete()  # external cargo still exists
 
-sandbox2 = await client.create_sandbox(profile="python-default", cargo_id=cargo.id)
+sandbox2 = await client.create_sandbox(profile="python-gpu", cargo_id=cargo.id)
 assert await sandbox2.filesystem.read_file("state.txt") == "persist-me"
 
 await sandbox2.delete()
@@ -252,7 +252,7 @@ rollback_release = await client.skills.rollback_release(release.id)
 
 ```python
 sandbox = await client.create_sandbox(
-    profile="python-default",
+    profile="python-gpu",
     ttl=600,
     idempotency_key="create-req-001",
 )

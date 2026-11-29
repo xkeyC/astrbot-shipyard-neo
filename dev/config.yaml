@@ -26,7 +26,7 @@ driver:
 cargo:
   root_path: "/bay/cargos"
   host_root_path: "/workspace/projects/shipyard-neo/dev/bay-cargos"
-  default_size_limit_mb: 1024
+  default_size_limit_mb: 20480
   mount_path: "/workspace"
 
 security:
@@ -39,42 +39,30 @@ browser_service:
   endpoint: "http://gull-service:8115"
 
 profiles:
-  # ── Single-container python sandbox ──────────────────
-  - id: python-default
+  # ── NVIDIA GPU Python sandbox (the only sandbox kind) ──
+  # Sandbox ceiling: 4 CPUs, 8 GiB memory, 20 GiB disk. The disk budget covers
+  # the workspace plus what the container writes outside it; the disk_usage GC
+  # task warns at gc.disk_usage.warn_ratio and recycles the container when full.
+  - id: python-gpu
+    description: "Python sandbox with access to all NVIDIA GPUs"
     image: "shipyard-neo/ship:dev"
     runtime_type: ship
     runtime_port: 8123
     resources:
-      cpus: 1.0
-      memory: "1g"
+      cpus: 4.0
+      memory: "8g"
+      disk: "20g"
+      gpus: all
+      # Agent shell sessions cost a tmux pane, a shell and the
+      # command itself, so this profile hosts many more than a person would.
+      pids: 1024
     capabilities:
-      - filesystem
+      - filesystem  # includes upload/download
       - shell
       - python
-    idle_timeout: 600
-    warm_pool_size: 1
+    idle_timeout: 43200  # 12 hours
+    warm_pool_size: 0  # Do not hold a GPU sandbox until one is requested
     env: {}
-
-  # ── Shared browser + python (uses global Gull Service) ──
-  - id: browser-python
-    description: "Browser automation + Python (shared browser pool)"
-    browser: shared                           # ← routes through gull-service
-    containers:
-      - name: ship
-        image: "shipyard-neo/ship:dev"
-        runtime_type: ship
-        runtime_port: 8123
-        resources:
-          cpus: 1.0
-          memory: "1g"
-        capabilities:
-          - python
-          - shell
-          - filesystem
-          - browser
-        env: {}
-    idle_timeout: 600
-    warm_pool_size: 1
 
 warm_pool:
   enabled: true
@@ -98,3 +86,8 @@ gc:
     enabled: true
   orphan_container:
     enabled: true
+  disk_usage:
+    # Profiles with resources.disk: measure every cycle, warn the agent at
+    # warn_ratio (GET /v1/sandboxes/{id}/disk), recycle the container when full.
+    enabled: true
+    warn_ratio: 0.7

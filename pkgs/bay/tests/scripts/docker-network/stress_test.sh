@@ -216,7 +216,7 @@ import httpx
 
 BAY_BASE_URL = f\"http://127.0.0.1:{os.environ.get('E2E_BAY_PORT', '8002')}\"
 AUTH_HEADERS = {'Authorization': 'Bearer e2e-test-api-key'}
-DEFAULT_PROFILE = 'python-default'
+DEFAULT_PROFILE = 'python-gpu'
 
 @dataclass
 class Stats:
