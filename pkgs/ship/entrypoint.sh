@@ -243,7 +243,13 @@ write_bay_env() {
             for pair in "${env_pairs[@]}"; do
                 if [[ "$pair" == *"="* ]]; then
                     key="${pair%%=*}"
-                    value="${pair#*=}"
+                    # BAY_PROFILE_ENV is split on ':', which cuts values
+                    # such as URLs apart (and makes pieces of them look like
+                    # pairs). Bay also sets each variable in the container's
+                    # environment: names come from here, values from there.
+                    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+                    [ -n "${!key+x}" ] || continue
+                    value="${!key}"
                     printf 'export %s=' "$key"
                     quote_shell_value "$value"
                     printf '\n'
