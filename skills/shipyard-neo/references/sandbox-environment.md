@@ -31,7 +31,7 @@ Ship containers run NixOS. Code runs as the unprivileged user `shipyard` (uid 10
 | **Nix** (single-user, flakes on, registry `nixpkgs` = the system's own nixpkgs) | `nix shell nixpkgs#<pkg> -c <cmd>`, comma `, <cmd>` (finds the package), `nix profile install nixpkgs#<pkg>` |
 | **CUDA** toolkit (`nvcc`, `CUDA_HOME`) + cuDNN | `pip install torch` etc. bring their own CUDA runtime |
 | **Browser**: `camoufox-cli` (Camoufox, an anti-fingerprint Firefox, with snapshot/ref commands) | run `camoufox-cli skill` for its guide; `camoufox-python` for the Camoufox Python API. No Playwright/Chromium |
-| **AI models**: `lmi` (client of the operator's local-multimodal-infra: ASR, TTS, OCR, detection, embeddings, chat, moderation) | `lmi models`, then `lmi run <task_kind> ...`; see `lmi --help`. Needs `LOCAL_INFRA_URL`/`LOCAL_INFRA_TOKEN` (never show their values) |
+| **AI models**: `lmi` (client of the operator's local-multimodal-infra: ASR, TTS, OCR, detection, embeddings, chat, moderation) | `lmi models`, then `lmi run <task_kind> ... -o /workspace/out` (result saved as `<task_kind>-<task_id>.json`, stdout has its path; `--stdout` prints it whole); see `lmi --help`. Needs `LOCAL_INFRA_URL`/`LOCAL_INFRA_TOKEN` (never show their values) |
 
 ### Persistence and Disk Budget
 

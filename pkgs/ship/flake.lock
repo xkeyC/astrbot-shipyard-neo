@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795962064,
-        "narHash": "sha256-BoYcEmUf1vtJaxITNmiW/slX1y8AGD/roxWrS65X1Dg=",
+        "lastModified": 1795969511,
+        "narHash": "sha256-vS14YteLfsGeBVXc+z2++9CwIoXxfwYdwq6IcCOtkR8=",
         "owner": "mercallureAI",
         "repo": "local-multimodal-infra",
-        "rev": "40262217353013482625a1affdfa42972da8a277",
+        "rev": "d13741710dd5aecd4d4928c321d1c2c2cea03c54",
         "type": "github"
       },
       "original": {

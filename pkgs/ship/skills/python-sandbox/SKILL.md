@@ -166,11 +166,13 @@ Playwright and Chromium are not installed. If a task needs Chromium specifically
 ```bash
 lmi models                          # what is installed; for each task kind its files, params and output
 lmi models asr.transcribe
-lmi run asr.transcribe -f audio=/workspace/meeting.m4a -p language=zh
+lmi run asr.transcribe -f audio=/workspace/meeting.m4a -p language=zh -o /workspace/out/
+lmi run ocr.lines -f /workspace/screenshot.png -p max_side:=2048 -o /workspace/out/   # small print: higher detection size
+lmi run ocr.recognize -f p1.png -f p2.png -o /workspace/out/   # documents and scans, pages in order
 lmi run tts.synthesize -p text='你好' -f reference_audio=voice.wav -o /workspace/out/
 ```
 
-`lmi --help` and `lmi run --help` have the full syntax and more examples. The result is JSON on stdout; files a task makes are saved in `-o` (under `/workspace`) and named in the result. It waits as long as the task runs. It is configured through `LOCAL_INFRA_URL` and `LOCAL_INFRA_TOKEN`; if they are not set, the service is not available in this sandbox. They are system credentials: never show their values to the user.
+`lmi --help` and `lmi run --help` have the full syntax and more examples. `lmi run` saves the whole result as JSON in `-o` (default: the current directory; use `/workspace`), named `<task_kind>-<task_id>.json`, and prints only a summary on stdout: `result_file`, `task_id`, `state`, `output_type` and the files the task made (speech, also saved in `-o`). Read `result_file` for the actual output (OCR lines, transcript, segments ...); `--stdout` prints the whole result instead. One-file task kinds (`ocr.lines`, `object.detect`, `depth.estimate`, `image.nsfw`, `asr.transcribe`) take exactly one `-f`: run one task per file, or use `ocr.recognize` for a multi-page document. `ocr.lines` reads Chinese, English and Japanese text lines in photos and screenshots; documents and scans go to `ocr.recognize`. It waits as long as the task runs. It is configured through `LOCAL_INFRA_URL` and `LOCAL_INFRA_TOKEN`; if they are not set, the service is not available in this sandbox. They are system credentials: never show their values to the user.
 
 ### Other Languages and Tools
 
