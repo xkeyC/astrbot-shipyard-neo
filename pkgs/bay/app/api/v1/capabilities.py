@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import Response
@@ -824,10 +825,23 @@ async def download_file(
     capability_router = CapabilityRouter(sandbox_mgr)
 
     content = await capability_router.download_file(sandbox=sandbox, path=path)
-    filename = Path(path).name
 
     return Response(
         content=content,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(Path(path).name)},
     )
+
+
+def content_disposition(filename: str) -> str:
+    """An attachment header for ``filename``, whatever characters it has.
+
+    Header values are encoded as latin-1, so a name such as ``报告.pdf`` put
+    in ``filename=`` as is fails the response with a bare 500. Such names go
+    in ``filename*`` (RFC 6266/5987, UTF-8 percent-encoded), as Starlette's
+    FileResponse does; plain ASCII names keep the simple form.
+    """
+    quoted = quote(filename, safe="")
+    if quoted == filename:
+        return f'attachment; filename="{filename}"'
+    return f"attachment; filename*=utf-8''{quoted}"
