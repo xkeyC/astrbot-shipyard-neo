@@ -209,6 +209,10 @@ class DiskUsageGC(GCTask):
         means the agent's processes and files outside /workspace are gone, so
         it is told; still there means nothing was recycled (retried next cycle).
         """
+        # End the open transaction before queueing on the lock: it holds a pooled
+        # DB connection, and a burst of waiters exhausted the pool so the request
+        # holding the lock could not commit (sessions stuck STARTING).
+        await self._db.rollback()
         lock = await get_sandbox_lock(sandbox_id)
         async with lock:
             await self._db.rollback()

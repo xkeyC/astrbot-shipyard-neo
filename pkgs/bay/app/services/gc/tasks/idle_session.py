@@ -102,6 +102,10 @@ class IdleSessionGC(GCTask):
 
     async def _process_sandbox(self, sandbox_id: str) -> bool:
         """Process a single sandbox. Returns True if cleaned, False if skipped."""
+        # End the open transaction before queueing on the lock: it holds a pooled
+        # DB connection, and a burst of waiters exhausted the pool so the request
+        # holding the lock could not commit (sessions stuck STARTING).
+        await self._db.rollback()
         lock = await get_sandbox_lock(sandbox_id)
         async with lock:
             # Rollback and refetch to get fresh state

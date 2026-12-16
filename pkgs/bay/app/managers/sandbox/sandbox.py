@@ -305,6 +305,10 @@ class SandboxManager:
         cargo_id = sandbox.cargo_id
 
         # In-memory lock for single-instance deployments (SQLite doesn't support FOR UPDATE)
+        # End the open transaction before queueing on the lock: it holds a pooled
+        # DB connection, and a burst of waiters exhausted the pool so the request
+        # holding the lock could not commit (sessions stuck STARTING).
+        await self._db.rollback()
         sandbox_lock = await get_sandbox_lock(sandbox_id)
         async with sandbox_lock:
             # Rollback any pending transaction to ensure we start fresh
@@ -376,6 +380,10 @@ class SandboxManager:
 
         # Use same per-sandbox lock as ensure_running to prevent concurrent
         # modifications and stale reads under SQLite.
+        # End the open transaction before queueing on the lock: it holds a pooled
+        # DB connection, and a burst of waiters exhausted the pool so the request
+        # holding the lock could not commit (sessions stuck STARTING).
+        await self._db.rollback()
         sandbox_lock = await get_sandbox_lock(sandbox_id)
         async with sandbox_lock:
             # Start a fresh transaction to see latest committed data.
@@ -457,6 +465,10 @@ class SandboxManager:
         self._log.info("sandbox.stop", sandbox_id=sandbox_id)
 
         # Use same lock as ensure_running to prevent race conditions with GC
+        # End the open transaction before queueing on the lock: it holds a pooled
+        # DB connection, and a burst of waiters exhausted the pool so the request
+        # holding the lock could not commit (sessions stuck STARTING).
+        await self._db.rollback()
         sandbox_lock = await get_sandbox_lock(sandbox_id)
         async with sandbox_lock:
             # Rollback and refetch to get fresh state
@@ -516,6 +528,10 @@ class SandboxManager:
         )
 
         # Use same lock as ensure_running to prevent race conditions with GC
+        # End the open transaction before queueing on the lock: it holds a pooled
+        # DB connection, and a burst of waiters exhausted the pool so the request
+        # holding the lock could not commit (sessions stuck STARTING).
+        await self._db.rollback()
         sandbox_lock = await get_sandbox_lock(sandbox_id)
         async with sandbox_lock:
             # Rollback and refetch to get fresh state

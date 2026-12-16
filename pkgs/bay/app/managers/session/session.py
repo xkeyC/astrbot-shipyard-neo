@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import timedelta
 
 import httpx
 import structlog
@@ -29,6 +30,15 @@ from app.services.http import http_client_manager
 from app.utils.datetime import utcnow
 
 logger = structlog.get_logger()
+
+# A session stays STARTING only while a request creates, starts and waits for
+# its runtime. Past this age with no start in flight here, the request that set
+# it is gone (a failed commit, a cancelled request, a Bay restart) and the
+# state is reclaimed. It exceeds the 120 s readiness wait plus create/start.
+STALE_START_SECONDS = 180
+
+# Sessions whose start is running in this process right now.
+_starts_in_flight: set[str] = set()
 
 
 class SessionManager:
@@ -148,6 +158,9 @@ class SessionManager:
 
         Backward compatible with existing single-container profiles.
         """
+        session_id = session.id
+        sandbox_id = session.sandbox_id
+
         # Phase 1.5: Proactive health probing
         # If DB says RUNNING but container might be dead, probe before trusting
         if session.container_id is not None and session.observed_state == SessionStatus.RUNNING:
@@ -157,47 +170,60 @@ class SessionManager:
         if session.is_ready:
             return session
 
+        # STARTING left behind by a start that never finished: adopt or reset it
+        if session.observed_state == SessionStatus.STARTING:
+            session = await self._recover_interrupted_start(session, profile)
+            if session.is_ready:
+                return session
+
         # Currently starting - tell client to retry
         if session.observed_state == SessionStatus.STARTING:
             raise SessionNotReadyError(
                 message="Session is starting",
-                sandbox_id=session.sandbox_id,
+                sandbox_id=sandbox_id,
                 retry_after_ms=1000,
             )
 
-        # Need to create container
-        if session.container_id is None:
-            session.desired_state = SessionStatus.RUNNING
-            session.observed_state = SessionStatus.STARTING
-            await self._db.commit()
+        _starts_in_flight.add(session_id)
+        try:
+            return await self._start_single(session, session_id, sandbox_id, cargo, profile)
+        finally:
+            _starts_in_flight.discard(session_id)
 
-            try:
-                # Create container
+    async def _start_single(
+        self,
+        session: Session,
+        session_id: str,
+        sandbox_id: str,
+        cargo: Cargo,
+        profile: ProfileConfig,
+    ) -> Session:
+        """Create and start the single container, then mark the session RUNNING.
+
+        Any failure, including a failed commit, goes through _abandon_start.
+        """
+        container_id = session.container_id
+        try:
+            # Need to create container
+            if container_id is None:
+                session.desired_state = SessionStatus.RUNNING
+                session.observed_state = SessionStatus.STARTING
+                session.last_observed_at = utcnow()
+                await self._db.commit()
+
+                await self._remove_unrecorded_containers(session_id)
                 container_id = await self._driver.create(
                     session=session,
                     profile=profile,
                     cargo=cargo,
                 )
-            except Exception as e:
-                self._log.error(
-                    "session.create_failed",
-                    session_id=session.id,
-                    error=str(e),
-                )
-                session.observed_state = SessionStatus.FAILED
-                session.last_observed_at = utcnow()
+                session.container_id = container_id
                 await self._db.commit()
-                raise
 
-            session.container_id = container_id
-            await self._db.commit()
-
-        # Need to start container
-        if session.observed_state != SessionStatus.RUNNING:
-            container_id = session.container_id
-            primary = profile.get_primary_container()
-            runtime_port = primary.runtime_port if primary else 8123
-            try:
+            # Need to start container
+            if session.observed_state != SessionStatus.RUNNING:
+                primary = profile.get_primary_container()
+                runtime_port = primary.runtime_port if primary else 8123
                 endpoint = await self._driver.start(
                     container_id,
                     runtime_port=runtime_port,
@@ -208,8 +234,8 @@ class SessionManager:
                 # in the /health response. For ship containers, just checks HTTP 200.
                 await self._wait_for_ready(
                     endpoint,
-                    session_id=session.id,
-                    sandbox_id=session.sandbox_id,
+                    session_id=session_id,
+                    sandbox_id=sandbox_id,
                     runtime_type=session.runtime_type,
                 )
 
@@ -219,32 +245,220 @@ class SessionManager:
                 session.last_observed_at = utcnow()
                 await self._db.commit()
 
+        except Exception as e:
+            # Best-effort cleanup: destroy any created container and clear runtime fields.
+            await self._abandon_start(
+                session,
+                session_id=session_id,
+                container_id=container_id,
+                event="session.start_failed" if container_id else "session.create_failed",
+                error=e,
+            )
+            raise
+
+        return session
+
+    async def _remove_unrecorded_containers(self, session_id: str) -> None:
+        """Remove containers of this session that the session row does not record.
+
+        Container names derive from the session id, so a container created by
+        a start whose commit of container_id failed blocks every later create
+        with a name conflict (409).
+        """
+        try:
+            instances = await self._driver.list_runtime_instances(
+                labels={"bay.session_id": session_id}
+            )
+        except Exception as e:
+            self._log.warning(
+                "session.leftover_probe_failed",
+                session_id=session_id,
+                error=str(e),
+            )
+            return
+
+        for instance in instances:
+            if instance.labels.get("bay.session_id") != session_id:
+                continue
+            self._log.warning(
+                "session.leftover_container_removed",
+                session_id=session_id,
+                container_id=instance.id,
+                state=instance.state,
+            )
+            try:
+                await self._driver.destroy_runtime_instance(instance.id)
             except Exception as e:
-                self._log.error(
-                    "session.start_failed",
-                    session_id=session.id,
+                self._log.warning(
+                    "session.leftover_container_remove_failed",
+                    session_id=session_id,
+                    container_id=instance.id,
+                    error=str(e),
+                )
+
+    async def _abandon_start(
+        self,
+        session: Session,
+        *,
+        session_id: str,
+        container_id: str | None,
+        event: str,
+        error: BaseException,
+    ) -> None:
+        """Undo a failed start: destroy its container and mark the session FAILED.
+
+        The failure may itself be a database error (a commit that timed out on
+        the connection pool), which leaves the ORM session needing a rollback
+        and every loaded object expired. Roll back before touching the session
+        object, log with ids captured earlier, and keep going when the cleanup
+        commit fails too: a STARTING row left behind is reclaimed later by
+        _recover_interrupted_start.
+        """
+        self._log.error(event, session_id=session_id, container_id=container_id, error=str(error))
+        try:
+            await self._db.rollback()
+        except Exception as rollback_error:
+            self._log.warning(
+                "session.start_rollback_failed",
+                session_id=session_id,
+                error=str(rollback_error),
+            )
+
+        if container_id is not None:
+            try:
+                await self._driver.destroy(container_id)
+            except Exception as destroy_error:
+                self._log.warning(
+                    "session.destroy_failed",
+                    session_id=session_id,
+                    container_id=container_id,
+                    error=str(destroy_error),
+                )
+
+        try:
+            session.container_id = None
+            session.endpoint = None
+            session.observed_state = SessionStatus.FAILED
+            session.last_observed_at = utcnow()
+            await self._db.commit()
+        except Exception as commit_error:
+            self._log.error(
+                "session.mark_failed_failed",
+                session_id=session_id,
+                error=str(commit_error),
+            )
+            try:
+                await self._db.rollback()
+            except Exception:
+                pass
+
+    async def _recover_interrupted_start(
+        self,
+        session: Session,
+        profile: ProfileConfig,
+    ) -> Session:
+        """Handle a session found STARTING while no start of it runs here.
+
+        A start that ended without updating the row (its final commit failed,
+        the request was cancelled, Bay restarted) leaves it STARTING for good,
+        and every request would get "Session is starting" forever.
+
+        - Its container runs and answers /health: adopt it as RUNNING.
+        - Otherwise, once the start is older than STALE_START_SECONDS (another
+          Bay instance may still be starting it before that): destroy what is
+          left and reset to PENDING so the caller starts a new container.
+        """
+        session_id = session.id
+        if session_id in _starts_in_flight:
+            return session
+
+        container_id = session.container_id
+        primary = profile.get_primary_container()
+        runtime_port = primary.runtime_port if primary else 8123
+
+        if container_id is not None:
+            try:
+                info = await self._driver.status(container_id, runtime_port=runtime_port)
+            except Exception as e:
+                self._log.warning(
+                    "session.interrupted_start.probe_failed",
+                    session_id=session_id,
                     container_id=container_id,
                     error=str(e),
                 )
-                # Best-effort cleanup: destroy any created container and clear runtime fields.
-                if container_id is not None:
-                    try:
-                        await self._driver.destroy(container_id)
-                    except Exception as destroy_error:
-                        self._log.warning(
-                            "session.destroy_failed",
-                            session_id=session.id,
-                            container_id=container_id,
-                            error=str(destroy_error),
-                        )
-                session.container_id = None
-                session.endpoint = None
-                session.observed_state = SessionStatus.FAILED
+                return session
+
+            if (
+                info.status == ContainerStatus.RUNNING
+                and info.endpoint
+                and await self._runtime_healthy(info.endpoint, session.runtime_type)
+            ):
+                session.endpoint = info.endpoint
+                session.observed_state = SessionStatus.RUNNING
                 session.last_observed_at = utcnow()
                 await self._db.commit()
-                raise
+                self._log.warning(
+                    "session.interrupted_start.adopted",
+                    session_id=session_id,
+                    sandbox_id=session.sandbox_id,
+                    container_id=container_id,
+                )
+                return session
 
+        started_at = session.last_observed_at
+        if started_at is not None and utcnow() - started_at < timedelta(
+            seconds=STALE_START_SECONDS
+        ):
+            return session
+
+        if container_id is not None:
+            try:
+                await self._driver.destroy(container_id)
+            except Exception as e:
+                self._log.warning(
+                    "session.interrupted_start.destroy_failed",
+                    session_id=session_id,
+                    container_id=container_id,
+                    error=str(e),
+                )
+
+        session.container_id = None
+        session.endpoint = None
+        session.observed_state = SessionStatus.PENDING
+        session.last_observed_at = utcnow()
+        await self._db.commit()
+        self._log.warning(
+            "session.interrupted_start.reset",
+            session_id=session_id,
+            sandbox_id=session.sandbox_id,
+            old_container_id=container_id,
+        )
         return session
+
+    async def _runtime_healthy(self, endpoint: str, runtime_type: str) -> bool:
+        """One /health check with the readiness rules of _wait_for_ready."""
+        url = f"{endpoint.rstrip('/')}/health"
+        try:
+            try:
+                client = http_client_manager.client
+            except RuntimeError:
+                client = None
+            if client is not None:
+                response = await client.get(url, timeout=2.0)
+            else:
+                async with httpx.AsyncClient(trust_env=False) as temp_client:
+                    response = await temp_client.get(url, timeout=2.0)
+        except (httpx.RequestError, httpx.TimeoutException):
+            return False
+
+        if response.status_code != 200:
+            return False
+        if runtime_type == "browser":
+            try:
+                return bool(response.json().get("browser_ready", True))
+            except Exception:
+                return True
+        return True
 
     async def _ensure_running_multi(
         self,
@@ -276,117 +490,229 @@ class SessionManager:
         if session.is_ready:
             return session
 
+        session_id = session.id
+        sandbox_id = session.sandbox_id
+        profile_id = profile.id
+
+        # STARTING left behind by a start that never finished: reset it once stale
+        if session.observed_state == SessionStatus.STARTING:
+            session = await self._recover_interrupted_multi_start(session)
+
         # Currently starting - tell client to retry
         if session.observed_state == SessionStatus.STARTING:
             raise SessionNotReadyError(
                 message="Session is starting (multi-container)",
-                sandbox_id=session.sandbox_id,
+                sandbox_id=sandbox_id,
                 retry_after_ms=1500,
             )
 
         # Need to create and start containers
         if session.container_id is None:
+            _starts_in_flight.add(session_id)
+            try:
+                return await self._start_multi(
+                    session, session_id, sandbox_id, profile_id, cargo, profile
+                )
+            finally:
+                _starts_in_flight.discard(session_id)
+
+        return session
+
+    async def _start_multi(
+        self,
+        session: Session,
+        session_id: str,
+        sandbox_id: str,
+        profile_id: str,
+        cargo: Cargo,
+        profile: ProfileConfig,
+    ) -> Session:
+        """Create the network and containers, start them, mark the session RUNNING."""
+        network_name: str | None = None
+        container_infos: list[MultiContainerInfo] = []
+
+        try:
             session.desired_state = SessionStatus.RUNNING
             session.observed_state = SessionStatus.STARTING
+            session.last_observed_at = utcnow()
             await self._db.commit()
 
-            network_name: str | None = None
-            container_infos: list[MultiContainerInfo] = []
+            # 1. Create session network
+            network_name = await self._driver.create_session_network(session_id)
+
+            # 2. Create all containers (on the session network)
+            container_infos = await self._driver.create_multi(
+                session=session,
+                profile=profile,
+                cargo=cargo,
+                network_name=network_name,
+            )
+
+            # 3. Start all containers in parallel
+            container_infos = await self._driver.start_multi(container_infos)
+
+            # 4. Wait for all containers to be ready (health check)
+            await self._wait_for_multi_ready(
+                container_infos,
+                session_id=session_id,
+                sandbox_id=sandbox_id,
+            )
+
+            # 5. Resolve primary container for backward compatibility
+            primary_spec = profile.get_primary_container()
+            primary_name = primary_spec.name if primary_spec else container_infos[0].name
+
+            primary_info: MultiContainerInfo | None = None
+            for ci in container_infos:
+                if ci.name == primary_name:
+                    primary_info = ci
+                    break
+
+            if primary_info is None:
+                primary_info = container_infos[0]
+
+            # 6. Persist to session
+            session.container_id = primary_info.container_id
+            session.endpoint = primary_info.endpoint
+            session.containers = [ci.to_dict() for ci in container_infos]
+            session.observed_state = SessionStatus.RUNNING
+            session.last_observed_at = utcnow()
+            await self._db.commit()
+
+            self._log.info(
+                "session.multi_container_started",
+                session_id=session_id,
+                sandbox_id=sandbox_id,
+                profile_id=profile_id,
+                containers=[ci.name for ci in container_infos],
+                container_ids={ci.name: ci.container_id for ci in container_infos},
+                endpoints={ci.name: ci.endpoint for ci in container_infos},
+                primary=primary_info.name,
+                primary_container_id=primary_info.container_id,
+                primary_endpoint=primary_info.endpoint,
+            )
+
+        except Exception as e:
+            self._log.error(
+                "session.multi_container_failed",
+                session_id=session_id,
+                sandbox_id=sandbox_id,
+                profile_id=profile_id,
+                network_name=network_name,
+                created_containers=[ci.name for ci in container_infos],
+                error=str(e),
+            )
+            # The failure may be a database error that expired every loaded
+            # object; roll back before touching the session (see _abandon_start).
+            try:
+                await self._db.rollback()
+            except Exception as rollback_error:
+                self._log.warning(
+                    "session.start_rollback_failed",
+                    session_id=session_id,
+                    error=str(rollback_error),
+                )
+
+            # Rollback: destroy all containers + network
+            if container_infos:
+                try:
+                    await self._driver.destroy_multi(container_infos)
+                except Exception as cleanup_err:
+                    self._log.warning(
+                        "session.multi_container_rollback.destroy_failed",
+                        error=str(cleanup_err),
+                    )
+
+            if network_name:
+                try:
+                    await self._driver.remove_session_network(session_id)
+                except Exception as cleanup_err:
+                    self._log.warning(
+                        "session.multi_container_rollback.network_failed",
+                        error=str(cleanup_err),
+                    )
 
             try:
-                # 1. Create session network
-                network_name = await self._driver.create_session_network(session.id)
-
-                # 2. Create all containers (on the session network)
-                container_infos = await self._driver.create_multi(
-                    session=session,
-                    profile=profile,
-                    cargo=cargo,
-                    network_name=network_name,
-                )
-
-                # 3. Start all containers in parallel
-                container_infos = await self._driver.start_multi(container_infos)
-
-                # 4. Wait for all containers to be ready (health check)
-                await self._wait_for_multi_ready(
-                    container_infos,
-                    session_id=session.id,
-                    sandbox_id=session.sandbox_id,
-                )
-
-                # 5. Resolve primary container for backward compatibility
-                primary_spec = profile.get_primary_container()
-                primary_name = primary_spec.name if primary_spec else container_infos[0].name
-
-                primary_info: MultiContainerInfo | None = None
-                for ci in container_infos:
-                    if ci.name == primary_name:
-                        primary_info = ci
-                        break
-
-                if primary_info is None:
-                    primary_info = container_infos[0]
-
-                # 6. Persist to session
-                session.container_id = primary_info.container_id
-                session.endpoint = primary_info.endpoint
-                session.containers = [ci.to_dict() for ci in container_infos]
-                session.observed_state = SessionStatus.RUNNING
-                session.last_observed_at = utcnow()
-                await self._db.commit()
-
-                self._log.info(
-                    "session.multi_container_started",
-                    session_id=session.id,
-                    sandbox_id=session.sandbox_id,
-                    profile_id=profile.id,
-                    containers=[ci.name for ci in container_infos],
-                    container_ids={ci.name: ci.container_id for ci in container_infos},
-                    endpoints={ci.name: ci.endpoint for ci in container_infos},
-                    primary=primary_info.name,
-                    primary_container_id=primary_info.container_id,
-                    primary_endpoint=primary_info.endpoint,
-                )
-
-            except Exception as e:
-                self._log.error(
-                    "session.multi_container_failed",
-                    session_id=session.id,
-                    sandbox_id=session.sandbox_id,
-                    profile_id=profile.id,
-                    network_name=network_name,
-                    created_containers=[ci.name for ci in container_infos],
-                    error=str(e),
-                )
-
-                # Rollback: destroy all containers + network
-                if container_infos:
-                    try:
-                        await self._driver.destroy_multi(container_infos)
-                    except Exception as cleanup_err:
-                        self._log.warning(
-                            "session.multi_container_rollback.destroy_failed",
-                            error=str(cleanup_err),
-                        )
-
-                if network_name:
-                    try:
-                        await self._driver.remove_session_network(session.id)
-                    except Exception as cleanup_err:
-                        self._log.warning(
-                            "session.multi_container_rollback.network_failed",
-                            error=str(cleanup_err),
-                        )
-
                 session.container_id = None
                 session.endpoint = None
                 session.containers = None
                 session.observed_state = SessionStatus.FAILED
                 session.last_observed_at = utcnow()
                 await self._db.commit()
-                raise
+            except Exception as commit_error:
+                self._log.error(
+                    "session.mark_failed_failed",
+                    session_id=session_id,
+                    error=str(commit_error),
+                )
+                try:
+                    await self._db.rollback()
+                except Exception:
+                    pass
+            raise
 
+        return session
+
+    async def _recover_interrupted_multi_start(self, session: Session) -> Session:
+        """Reset a multi-container session stuck STARTING (see _recover_interrupted_start).
+
+        Containers are only recorded on the session once all are ready, so an
+        interrupted start cannot be adopted: once stale, remove whatever runs
+        under its session label and reset to PENDING.
+        """
+        session_id = session.id
+        if session_id in _starts_in_flight:
+            return session
+
+        started_at = session.last_observed_at
+        if started_at is not None and utcnow() - started_at < timedelta(
+            seconds=STALE_START_SECONDS
+        ):
+            return session
+
+        try:
+            instances = await self._driver.list_runtime_instances(
+                labels={"bay.session_id": session_id}
+            )
+        except Exception as e:
+            self._log.warning(
+                "session.interrupted_start.probe_failed",
+                session_id=session_id,
+                error=str(e),
+            )
+            return session
+
+        for instance in instances:
+            try:
+                await self._driver.destroy_runtime_instance(instance.id)
+            except Exception as e:
+                self._log.warning(
+                    "session.interrupted_start.destroy_failed",
+                    session_id=session_id,
+                    container_id=instance.id,
+                    error=str(e),
+                )
+        try:
+            await self._driver.remove_session_network(session_id)
+        except Exception as e:
+            self._log.debug(
+                "session.interrupted_start.network_remove_failed",
+                session_id=session_id,
+                error=str(e),
+            )
+
+        session.container_id = None
+        session.endpoint = None
+        session.containers = None
+        session.observed_state = SessionStatus.PENDING
+        session.last_observed_at = utcnow()
+        await self._db.commit()
+        self._log.warning(
+            "session.interrupted_start.reset",
+            session_id=session_id,
+            sandbox_id=session.sandbox_id,
+            removed_runtime_ids=[instance.id for instance in instances],
+        )
         return session
 
     async def _wait_for_multi_ready(
